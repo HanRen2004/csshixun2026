@@ -1,0 +1,12 @@
+flowchart TD
+    A["Task + visible tests"] --> B["Fair Signature Alignment"]
+    B --> C["Single no_think Generation"]
+    C --> D["Execute visible tests"]
+    D --> E{Passed all tests?}
+    E -- Yes --> F["Accept initial code"]
+    E -- Partial pass --> G["Execution-feedback Repair<br/>(Reflexion)"]
+    E -- Zero pass / severe error --> H["Targeted Best-of-K Regeneration"]
+    G --> I["Best-by-visible-tests Selector"]
+    H --> I
+    F --> I
+    I --> J["Final code"]

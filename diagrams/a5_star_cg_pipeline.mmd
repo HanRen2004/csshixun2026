@@ -1,0 +1,14 @@
+flowchart TD
+    A["Task + visible tests"] --> B["Fair Signature Alignment"]
+    B --> C["Single no_think Generation"]
+    C --> D["Visible Test Execution"]
+    D --> E{Passed all tests?}
+    E -- Yes --> Z["Final code"]
+    E -- No --> F["Counterexample Analysis<br/>failed assert + actual/expected + error type"]
+    F --> G["Counterexample-guided Hints"]
+    G --> H["Spec-template Candidate"]
+    G --> I["Hint-guided Repair / Regeneration"]
+    H --> J["Best-by-visible-tests Selector"]
+    I --> J
+    C --> J
+    J --> Z

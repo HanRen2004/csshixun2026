@@ -1,0 +1,11 @@
+| model | method | pass_at_1 | avg_test_pass_rate | passed_tests | total_tests | initial_passed_tests | delta_passed_tests | syntax_pass_rate | regression_count | total_candidates_scored | total_generated_new_tokens | elapsed_seconds |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| qwen2.5_05b_code_full_sft | single | 0.1051 | 0.1482 | 115 | 776 | 115 | 0 | 0.3774 | 0 | 257 | 16822 | 305.3 |
+| qwen2.5_05b_code_full_sft | repair | 0.1167 | 0.1598 | 124 | 776 | 115 | 9 | 0.4163 | 0 | 487 | 49484 | 708.7 |
+| qwen2.5_05b_code_full_sft | adaptive | 0.1323 | 0.1804 | 140 | 776 | 115 | 25 | 0.4981 | 0 | 906 | 100434 | 1444.2 |
+| qwen2.5_05b_code_full_sft | star_cg | 0.1479 | 0.1959 | 152 | 776 | 120 | 32 | 0.4981 | 0 | 909 | 119750 | 1748.8 |
+| qwen2.5_05b_code_full_sft | star_cg_no_template | 0.1167 | 0.1675 | 130 | 776 | 120 | 10 | 0.4786 | 0 | 924 | 121865 | 1798.5 |
+| qwen2.5_05b_code_lora_dpo_merged | single | 0.0272 | 0.0284 | 22 | 776 | 22 | 0 | 0.2724 | 0 | 257 | 93885 | 1151.8 |
+| qwen2.5_05b_code_lora_dpo_merged | repair | 0.0389 | 0.0399 | 31 | 776 | 22 | 9 | 0.3502 | 0 | 507 | 200689 | 2481.5 |
+| qwen2.5_05b_code_lora_dpo_merged | adaptive | 0.0467 | 0.0515 | 40 | 776 | 22 | 18 | 0.5914 | 0 | 1008 | 408728 | 5016.0 |
+| qwen2.5_05b_code_lora_dpo_merged | star_cg | 0.0661 | 0.0722 | 56 | 776 | 22 | 34 | 0.5525 | 0 | 993 | 347968 | 4191.6 |

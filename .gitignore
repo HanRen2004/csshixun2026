@@ -1,0 +1,54 @@
+# Python/cache
+__pycache__/
+*.py[cod]
+*.bak_*
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Local environments
+.venv/
+venv/
+env/
+*.egg-info/
+
+# Large/local model artifacts
+Qwen3-0.6b/
+qwen2.5_05b_code_full_sft/
+qwen2.5_05b_code_lora_dpo_merged/
+qwen2.5_05b_code_lora_simpo_merged/
+*.safetensors
+*.bin
+*.pt
+*.pth
+*.ckpt
+
+# External repositories and downloaded datasets
+LlamaFactory/
+external_data/
+
+# Runtime outputs and logs
+nohup*.log
+*.log
+tts/outputs/**
+!tts/outputs/
+!tts/outputs/full257_from_log/
+!tts/outputs/full257_from_log/*.md
+!tts/outputs/full257_from_log/*.json
+
+# Packaged archives
+*.zip
+*.tar
+*.tar.gz
+*.7z
+
+# Office/course binary notes kept local
+*.docx
+*.pptx
+*.pdf
+
+# OS/editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

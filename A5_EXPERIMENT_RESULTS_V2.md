@@ -109,6 +109,77 @@ Interpretation:
 - Templates provide small but stable gains. They remain proof-of-concept
   closed-set pattern candidates and should be validated with held-out/OOD data.
 
+## STAR-CG v2.1 Experimental Result
+
+STAR-CG v2.1 keeps the v2 routing framework and adds three conservative
+diagnostic upgrades:
+
+- refined failure classes for common code-generation artifacts such as missing
+  entry functions and extra demo/print code;
+- a minimal-preservation repair prompt that asks the model to keep correct
+  behavior and only repair the observed failure;
+- selector audit and stage token-cost fields for later case analysis.
+
+### SimPO full-257: v2 vs v2.1
+
+| metric | STAR-CG v2 SimPO | STAR-CG v2.1 SimPO |
+| --- | ---: | ---: |
+| initial pass@1 | 0.2335 | 0.2335 |
+| final pass@1 | 0.4086 | 0.4241 |
+| delta pass@1 | +0.1751 | +0.1907 |
+| final avg test pass | 0.4832 | 0.4948 |
+| passed tasks | 105/257 | 109/257 |
+| passed tests | 375/776 | 384/776 |
+| improved tasks | 61 | 64 |
+| regression | 0 | 0 |
+| repair attempted | 100 | 77 |
+| regeneration attempted | 173 | 173 |
+| candidates scored | 880 | 857 |
+| generated tokens | 166,683 | 158,619 |
+| elapsed | 32.1m | 65.9m |
+
+Interpretation:
+
+- v2.1 gives a small but clean improvement over v2 on SimPO: +4 fully passed
+  tasks and +9 passed visible tests, with no regression.
+- The gain is consistent with the intended change: better repair targeting and
+  cleaner failure labels reduce repair attempts and total candidate scoring.
+- Wall-clock time was longer in this local run even though generated tokens were
+  lower, so v2.1 should be treated as a quality-oriented experimental branch,
+  not yet a speed optimization.
+
+### v2.1 case analysis summary
+
+The case-analysis script found 257 selector-audited cases. Refined failure
+labels were common: `extra_demo_code = 62` and `missing_entry_function = 18`.
+
+Final selected candidate types:
+
+| selected type | cases | improved cases | passed-test delta |
+| --- | ---: | ---: | ---: |
+| initial | 163 | 0 | 0 |
+| targeted_regeneration | 61 | 39 | +104 |
+| minimal_repair | 25 | 18 | +49 |
+| pattern_candidate | 4 | 4 | +12 |
+| hint_guided_repair | 4 | 3 | +5 |
+
+Main improved failure classes:
+
+| failure class | improved tasks |
+| --- | ---: |
+| syntax_error | 27 |
+| missing_entry_function | 11 |
+| extra_demo_code | 8 |
+| boundary_error | 5 |
+| assertion_error | 4 |
+| wrong_formula | 2 |
+| signature_mismatch | 2 |
+| type_error | 2 |
+
+This supports the v2.1 hypothesis: the improvement mostly comes from better
+handling of concrete failure modes and targeted regeneration, while pattern
+candidates remain high precision but low coverage.
+
 ## Main Conclusions
 
 1. STAR-CG v2 gives positive gains across Qwen3, full_sft, DPO, and SimPO.

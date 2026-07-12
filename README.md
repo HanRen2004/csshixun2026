@@ -14,8 +14,12 @@ reasoning.
 - `tts/a5_star_cg_v2_reasoning.py`: STAR-CG v2 with structured failure analysis,
   generalized hints, confidence-aware routing, robust selector, holdout split,
   and ablation support.
+- `tts/a5_star_cg_v21_reasoning.py`: STAR-CG v2.1 experimental runner with
+  refined failure classes, minimal-preservation repair prompts, selector audit
+  output, and stage token-cost reporting.
 - `tts/run_a5_full_matrix.sh`: full v1 method matrix runner.
 - `tts/run_a5_star_cg_v2_pretest.sh`: STAR-CG v2 runner.
+- `tts/run_a5_star_cg_v21_pretest.sh`: STAR-CG v2.1 runner.
 - `tts/launch_a5_star_cg_v2_full257_autodl.sh`: AutoDL/server full-257 launcher.
 - `scripts/setup_a5_autodl_env.sh`: AutoDL/server environment setup helper.
 - `scripts/summarize_a5_full_results.py`: v1 full-result summarizer.
@@ -37,6 +41,7 @@ Short summary on MBPP-full-257:
 | qwen2.5-0.5B-code full_sft | STAR-CG v2 full | 0.4241 | 0.4871 | 378/776 | 0 |
 | qwen2.5-0.5B-code DPO merged | STAR-CG v2 full | 0.2374 | 0.2706 | 210/776 | 0 |
 | qwen2.5-0.5B-code SimPO merged | STAR-CG v2 full | 0.4086 | 0.4832 | 375/776 | 0 |
+| qwen2.5-0.5B-code SimPO merged | STAR-CG v2.1 full | 0.4241 | 0.4948 | 384/776 | 0 |
 
 The most useful v2 follow-up result is SimPO holdout:
 
@@ -47,6 +52,10 @@ The most useful v2 follow-up result is SimPO holdout:
 The holdout split reserves one visible test per task for final reporting. It is
 a stronger sanity check than pure visible-test selection, but it is not a hidden
 test evaluation.
+
+STAR-CG v2.1 is an experimental refinement rather than a replacement for v2. On
+SimPO full-257 it improves v2 from `0.4086` to `0.4241` pass@1 and from
+`375/776` to `384/776` passed visible tests, while keeping `regression = 0`.
 
 ## Quick Run
 
@@ -89,6 +98,15 @@ INPUT_FILE=test/sanitized/test-00000-of-00001.parquet \
 MODEL_PATH=qwen2.5_05b_code_lora_simpo_merged \
 OUTPUT_DIR=tts/outputs/a5_star_cg_v2_ablation_simpo \
 bash tts/run_a5_star_cg_v2_pretest.sh
+```
+
+STAR-CG v2.1 run:
+
+```bash
+INPUT_FILE=test/sanitized/test-00000-of-00001.parquet \
+MODEL_PATH=qwen2.5_05b_code_lora_simpo_merged \
+OUTPUT_DIR=tts/outputs/a5_star_cg_v21_full257_simpo \
+bash tts/run_a5_star_cg_v21_pretest.sh
 ```
 
 ## Fairness Notes

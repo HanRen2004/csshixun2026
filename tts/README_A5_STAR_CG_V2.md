@@ -71,3 +71,26 @@ bash tts/run_a5_star_cg_v2_pretest.sh
 - `star_cg_v2_summary_table.md`: compact metric table.
 - `star_cg_v2_ablation_table.md`: ablation-style summary table.
 - `star_cg_v2_failure_stats.json`: primary failure-class counts.
+
+## v2.1 Experimental Variant
+
+`tts/a5_star_cg_v21_reasoning.py` is a conservative experimental branch over
+v2. It keeps the v2 routing/selection framework and adds refined failure
+classes, a minimal-preservation repair prompt, selector audit fields, and stage
+token-cost reporting.
+
+On SimPO full-257, v2.1 improves over v2 while keeping zero regression:
+
+| method | pass@1 | avg test pass | passed tests | improved | regression |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| STAR-CG v2 SimPO | 0.4086 | 0.4832 | 375/776 | 61 | 0 |
+| STAR-CG v2.1 SimPO | 0.4241 | 0.4948 | 384/776 | 64 | 0 |
+
+Run v2.1:
+
+```bash
+INPUT_FILE=test/sanitized/test-00000-of-00001.parquet \
+MODEL_PATH=qwen2.5_05b_code_lora_simpo_merged \
+OUTPUT_DIR=tts/outputs/a5_star_cg_v21_full257_simpo \
+bash tts/run_a5_star_cg_v21_pretest.sh
+```

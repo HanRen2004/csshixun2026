@@ -1,93 +1,103 @@
-# A5 推理增强实验代码
+# A5 Python Code Generation Reasoning Experiments
 
-本仓库整理了 A5「推理增强策略」模块的代码、运行脚本与阶段性实验结果。模块面向 MBPP 风格 Python 代码生成任务，不继续训练模型，而是在推理阶段通过函数签名对齐、执行反馈、修复、重生成、候选选择和 STAR-CG 反例引导策略提升可执行代码质量。
+This repository contains the A5 inference-enhancement module for MBPP-style
+Python code generation. The project focuses on test-time reasoning strategies:
+fair signature alignment from visible tests, execution feedback, repair,
+targeted regeneration, candidate selection, and STAR-CG counterexample-guided
+reasoning.
 
-## 主要内容
+## Main Files
 
-- `tts/a5_advanced_reasoning.py`：single、Best-of-N、repair、BoN+repair 对比实验。
-- `tts/a5_adaptive_reasoning.py`：按失败类型路由的 adaptive 推理增强。
-- `tts/a5_star_cg_reasoning.py`：STAR-CG，即 counterexample-guided hints、可选 template candidate 与 visible-test selector。
-- `tts/run_a5_full_eval.sh`：单模型单方法运行入口。
-- `tts/run_a5_full_matrix.sh`：多模型多方法矩阵运行入口。
-- `scripts/summarize_a5_full_results.py`：汇总 full-257 实验输出为 JSON/CSV/Markdown。
-- `20235985-肖筠毅-proposal/20235985-肖筠毅-proposal.md`：A5 proposal 与可信边界说明。
+- `tts/a5_advanced_reasoning.py`: single, BoN, repair, and BoN+repair baselines.
+- `tts/a5_adaptive_reasoning.py`: adaptive repair/regeneration routing.
+- `tts/a5_star_cg_reasoning.py`: STAR-CG v1.
+- `tts/a5_star_cg_v2_reasoning.py`: STAR-CG v2 with structured failure analysis,
+  generalized hints, confidence-aware routing, robust selector, holdout split,
+  and ablation support.
+- `tts/run_a5_full_matrix.sh`: full v1 method matrix runner.
+- `tts/run_a5_star_cg_v2_pretest.sh`: STAR-CG v2 runner.
+- `tts/launch_a5_star_cg_v2_full257_autodl.sh`: AutoDL/server full-257 launcher.
+- `scripts/setup_a5_autodl_env.sh`: AutoDL/server environment setup helper.
+- `scripts/summarize_a5_full_results.py`: v1 full-result summarizer.
 
-模型权重、LlamaFactory、完整运行日志和大规模输出未纳入仓库，需要在本地或服务器按路径准备。
+Large model weights, full raw outputs, logs, and LlamaFactory are intentionally
+excluded by `.gitignore`.
 
-## 实验结果概览
+## Results
 
-`MBPP-20` 使用 Qwen3-0.6B 预实验结果；`MBPP-full-257` 使用全量 257 条测试集上已完成的 full_sft 与 DPO merged 结果。指标含义：
+The consolidated v1/v2 experiment report is here:
 
-- `passed_test`：通过的 visible tests 数量。
-- `pass@1`：任务级全部 visible tests 通过比例。
-- `avg_test_pass`：测试用例级平均通过率。
+- [A5_EXPERIMENT_RESULTS_V2.md](A5_EXPERIMENT_RESULTS_V2.md)
 
-| method | MBPP-20 qwen3-0.6B passed_test | MBPP-20 qwen3-0.6B pass@1 | MBPP-20 qwen3-0.6B avg_test_pass | MBPP-full-257 qwen2.5-0.5B-sft passed_test | MBPP-full-257 qwen2.5-0.5B-sft pass@1 | MBPP-full-257 qwen2.5-0.5B-sft avg_test_pass | MBPP-full-257 qwen2.5-0.5B-dpo passed_test | MBPP-full-257 qwen2.5-0.5B-dpo pass@1 | MBPP-full-257 qwen2.5-0.5B-dpo avg_test_pass |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| single | 46/61 | 0.6500 | 0.7541 | 115/776 | 0.1051 | 0.1482 | 22/776 | 0.0272 | 0.0284 |
-| repair | 48/61 | 0.6500 | 0.7869 | 124/776 | 0.1167 | 0.1598 | 31/776 | 0.0389 | 0.0399 |
-| adaptive | 47/61 | 0.6500 | 0.7705 | 140/776 | 0.1323 | 0.1804 | 40/776 | 0.0467 | 0.0515 |
-| star-cg | 60/61 | 0.9500 | 0.9836 | 152/776 | 0.1479 | 0.1959 | 56/776 | 0.0661 | 0.0722 |
+Short summary on MBPP-full-257:
 
-补充观察：
+| model | method | pass@1 | avg test pass | passed tests | regression |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Qwen3-0.6B | STAR-CG v2 full | 0.5019 | 0.5670 | 440/776 | 0 |
+| qwen2.5-0.5B-code full_sft | STAR-CG v2 full | 0.4241 | 0.4871 | 378/776 | 0 |
+| qwen2.5-0.5B-code DPO merged | STAR-CG v2 full | 0.2374 | 0.2706 | 210/776 | 0 |
+| qwen2.5-0.5B-code SimPO merged | STAR-CG v2 full | 0.4086 | 0.4832 | 375/776 | 0 |
 
-- STAR-CG 在三组结果中均取得最高通过率，说明反例提示、候选构造与 visible-test selector 对代码生成有稳定增益。
-- MBPP-20 是闭集预实验，结果明显偏乐观；full-257 更能反映模板覆盖有限和模型输出格式不稳定带来的压力。
-- STAR-CG 的 template candidate 是主要收益来源之一，因此其高分应被定义为 proof-of-concept，仍需 no-template ablation、held-out 样本和 visible/holdout split 验证泛化性。
+The most useful v2 follow-up result is SimPO holdout:
 
-## 运行方法
+| model | adaptation pass@1 | adaptation avg pass | holdout pass rate | regression |
+| --- | ---: | ---: | ---: | ---: |
+| qwen2.5-0.5B-code SimPO merged | 0.4202 | 0.4663 | 0.4669 | 0 |
 
-服务器上建议使用 conda 环境并在项目根目录运行：
+The holdout split reserves one visible test per task for final reporting. It is
+a stronger sanity check than pure visible-test selection, but it is not a hidden
+test evaluation.
+
+## Quick Run
+
+Smoke test:
 
 ```bash
-conda activate <your_env>
-cd /path/to/assignment
+LIMIT=2 BATCH_SIZE=1 TARGETED_CANDIDATES=1 MAX_NEW_TOKENS=256 \
+bash tts/run_a5_star_cg_v2_pretest.sh
 ```
 
-小样本烟测：
+Full-257 STAR-CG v2:
 
 ```bash
-LIMIT=2 METHODS=single bash tts/run_a5_full_matrix.sh
-```
-
-运行 full-257 的主要方法：
-
-```bash
-mkdir -p tts/outputs/full257
-
-nohup env \
-MODELS=qwen2.5_05b_code_full_sft,qwen2.5_05b_code_lora_dpo_merged,qwen2.5_05b_code_lora_simpo_merged \
-METHODS=single,repair,adaptive,star_cg,star_cg_no_template \
+INPUT_FILE=test/sanitized/test-00000-of-00001.parquet \
+MODEL_PATH=qwen2.5_05b_code_lora_simpo_merged \
 LIMIT=0 \
-BATCH_SIZE=1 \
-OUTPUT_ROOT=tts/outputs/full257 \
-bash tts/run_a5_full_matrix.sh \
-> tts/outputs/full257/nohup_all_models.log 2>&1 &
+BATCH_SIZE=4 \
+TARGETED_CANDIDATES=3 \
+MAX_NEW_TOKENS=1024 \
+OUTPUT_DIR=tts/outputs/a5_star_cg_v2_full257_simpo \
+bash tts/run_a5_star_cg_v2_pretest.sh
 ```
 
-查看日志：
+Holdout run:
 
 ```bash
-tail -f tts/outputs/full257/nohup_all_models.log
+ENABLE_HOLDOUT_SPLIT=true \
+HOLDOUT_MODE=last_holdout \
+INPUT_FILE=test/sanitized/test-00000-of-00001.parquet \
+MODEL_PATH=qwen2.5_05b_code_lora_simpo_merged \
+OUTPUT_DIR=tts/outputs/a5_star_cg_v2_holdout_simpo \
+bash tts/run_a5_star_cg_v2_pretest.sh
 ```
 
-汇总结果：
+Ablation run:
 
 ```bash
-python scripts/summarize_a5_full_results.py --root tts/outputs/full257
+RUN_ABLATIONS=true \
+INPUT_FILE=test/sanitized/test-00000-of-00001.parquet \
+MODEL_PATH=qwen2.5_05b_code_lora_simpo_merged \
+OUTPUT_DIR=tts/outputs/a5_star_cg_v2_ablation_simpo \
+bash tts/run_a5_star_cg_v2_pretest.sh
 ```
 
-会生成：
+## Fairness Notes
 
-```text
-tts/outputs/full257/a5_full_summary.json
-tts/outputs/full257/a5_full_summary.csv
-tts/outputs/full257/a5_full_summary.md
-```
-
-## 注意事项
-
-- 当前 A5 脚本通过 `/no_think` 与 `enable_thinking=False` 关闭 Qwen thinking 模式，并清理 `<think>` block。
-- `reference code` 只用于离线 token-F1 分析，不进入 prompt、repair、template candidate 或候选选择。
-- `star_cg_no_template` 会触发大量 regeneration，运行时间可能显著长于 full STAR-CG。
-- full-257 实验仍在扩展中，SimPO merged 的完整结果尚未纳入上表。
+- Qwen thinking mode is disabled through `/no_think` and
+  `enable_thinking=False` where supported.
+- Reference code is not used in prompts, repair, routing, pattern candidates, or
+  candidate selection. It is only used for offline token-F1 logging when present.
+- Visible tests are used for feedback and candidate selection, so visible-test
+  results should be interpreted as test-time adaptation results.
+- Pattern/template candidates are useful but have closed-set overfitting risk;
+  hidden tests or OOD datasets are needed for stronger generalization claims.

@@ -1,0 +1,20 @@
+dataset_name: mbpp_sanitized
+task_type: code_generation
+language: python
+processed_path: datasets/processed/python_code/mbpp_sanitized_test.jsonl
+split: test
+prompt_template: direct_code
+evaluator: python_visible_tests
+metrics:
+  - pass_at_1
+  - syntax_pass_rate
+  - test_pass_rate
+  - runtime_error_rate
+  - avg_tokens
+  - avg_time
+generation_config:
+  max_new_tokens: 1024
+  temperature: 0.0
+  top_p: 0.9
+  num_samples: 1
+timeout: 3.0

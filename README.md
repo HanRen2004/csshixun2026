@@ -32,6 +32,9 @@ excluded by `.gitignore`.
 The consolidated v1/v2 experiment report is here:
 
 - [A5_EXPERIMENT_RESULTS_V2.md](A5_EXPERIMENT_RESULTS_V2.md)
+- [README_DATASET_EXPERIMENTS.md](README_DATASET_EXPERIMENTS.md)
+- [A5_GSM8K200_RESULTS.md](A5_GSM8K200_RESULTS.md)
+- [A5_DATASET_EXTENSION_SMOKE_RESULTS.md](A5_DATASET_EXTENSION_SMOKE_RESULTS.md)
 
 Short summary on MBPP-full-257:
 
@@ -56,6 +59,17 @@ test evaluation.
 STAR-CG v2.1 is an experimental refinement rather than a replacement for v2. On
 SimPO full-257 it improves v2 from `0.4086` to `0.4241` pass@1 and from
 `375/776` to `384/776` passed visible tests, while keeping `regression = 0`.
+
+GSM8K-200 minimal matrix:
+
+| model | method | accuracy | correct/200 | avg tokens |
+| --- | --- | ---: | ---: | ---: |
+| Qwen3-0.6B | baseline_direct | 0.130 | 26 | 28.0 |
+| Qwen3-0.6B | cot | 0.430 | 86 | 111.4 |
+| Qwen3-0.6B | self_consistency-3 | 0.450 | 90 | 401.1 |
+| Qwen3-0.6B | math_star_cg_v21 | 0.445 | 89 | 159.0 |
+| qwen2.5 SimPO merged | cot | 0.305 | 61 | 184.9 |
+| qwen2.5 SimPO merged | math_star_cg_v21 | 0.300 | 60 | 230.7 |
 
 ## Quick Run
 

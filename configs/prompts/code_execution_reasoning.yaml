@@ -1,0 +1,6 @@
+baseline_direct: |
+  Predict the final answer for the code execution task. End with "Final answer:".
+step_by_step_execution: |
+  Trace the code step by step, then end with "Final answer:".
+variable_trace_execution: |
+  Track important variables explicitly, then end with "Final answer:".

@@ -26,6 +26,12 @@ qwen2.5_05b_code_lora_simpo_merged/
 # External repositories and downloaded datasets
 LlamaFactory/
 external_data/
+datasets/raw/**
+datasets/processed/**
+!datasets/raw/
+!datasets/raw/.gitkeep
+!datasets/processed/
+!datasets/processed/.gitkeep
 
 # Runtime outputs and logs
 nohup*.log
@@ -35,6 +41,9 @@ tts/outputs/**
 !tts/outputs/full257_from_log/
 !tts/outputs/full257_from_log/*.md
 !tts/outputs/full257_from_log/*.json
+results/**
+!results/
+!results/.gitkeep
 
 # Packaged archives
 *.zip

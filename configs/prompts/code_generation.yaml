@@ -1,0 +1,6 @@
+baseline_direct: |
+  Write the required executable code. Output only the final code block.
+signature_alignment: |
+  Write the required executable code using the exact public entry signature.
+single_round_repair: |
+  Repair the code using the visible test feedback. Output only the full corrected code.

@@ -1,0 +1,18 @@
+dataset_name: cruxeval_x
+task_type: code_execution_reasoning
+language: python
+processed_path: datasets/processed/code_execution/cruxeval_x_python_test.jsonl
+split: test
+prompt_template: step_by_step_execution
+evaluator: exact_match_placeholder
+metrics:
+  - accuracy
+  - exact_match
+  - avg_tokens
+  - avg_time
+generation_config:
+  max_new_tokens: 512
+  temperature: 0.0
+  top_p: 0.9
+  num_samples: 1
+timeout: 0.0

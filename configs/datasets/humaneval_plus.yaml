@@ -1,0 +1,19 @@
+dataset_name: humaneval_plus
+task_type: code_generation
+language: python
+processed_path: datasets/processed/python_code/humaneval_plus_test.jsonl
+split: test
+prompt_template: signature_aligned_code
+evaluator: evalplus_placeholder
+metrics:
+  - pass_at_1
+  - test_pass_rate
+  - syntax_pass_rate
+  - avg_tokens
+  - avg_time
+generation_config:
+  max_new_tokens: 1024
+  temperature: 0.0
+  top_p: 0.9
+  num_samples: 1
+timeout: 3.0

@@ -1,0 +1,20 @@
+dataset_name: multipl_e_mbpp_java_100
+task_type: code_generation
+language: java
+processed_path: datasets/processed/java_code/multipl_e_mbpp_java_test_100.jsonl
+split: test
+prompt_template: signature_aligned_code
+evaluator: java_compile_and_tests_needed
+metrics:
+  - pass_at_1
+  - compile_rate
+  - test_pass_rate
+  - runtime_error_rate
+  - avg_tokens
+  - avg_time
+generation_config:
+  max_new_tokens: 1024
+  temperature: 0.0
+  top_p: 0.9
+  num_samples: 1
+timeout: 5.0

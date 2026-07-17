@@ -33,6 +33,13 @@ This covers the A5 advanced requirements in an integrated way:
 - Test-Time Scaling comparison: records candidates, tokens, time, and gains;
 - Extra task-specific enhancement: fair signature alignment.
 
+中文说明：
+- 本文件是从“朴素多候选堆叠”走向 STAR-CG 的过渡版本。
+- 核心思想是：不是所有样本都值得花同样推理预算，而是先看 initial candidate
+  的 visible-test 结果，再决定 accept / repair / targeted regeneration。
+- 这解释了为什么后续 STAR-CG 需要 route_case：自适应路由比固定 BoN+Repair
+  更稳定，也更容易控制推理成本。
+
 Example
 -------
 python tts/a5_adaptive_reasoning.py \
@@ -79,6 +86,9 @@ COMMON_WRAPPER_CALLS = {
 }
 
 SEVERE_ERROR_TYPES = {"syntax_error", "name_error", "type_error", "recursion_error", "timeout"}
+
+# 这些错误通常表示当前代码结构不可靠。
+# adaptive 策略遇到它们时更倾向 targeted regeneration，而不是局部 repair。
 
 
 # ---------------------------------------------------------------------------
@@ -257,6 +267,9 @@ def build_task(row: dict[str, Any]) -> str:
 # ---------------------------------------------------------------------------
 # Code extraction and execution
 # ---------------------------------------------------------------------------
+# 与 advanced/star-cg 共用的执行评分思想：
+# 只评估 Final code 中抽取出的可执行代码，对每条 visible test 单独运行，
+# 并尽量记录 actual/expected，供后续 repair 或 regeneration 使用。
 
 def extract_final_code(response: Any) -> str:
     text = strip_think_blocks(response)
@@ -585,6 +598,10 @@ def compute_delta_metrics(cases: list[dict[str, Any]]) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 # Prompts
 # ---------------------------------------------------------------------------
+# Adaptive baseline 的 prompt 由路由结果决定：初始阶段只做一次低成本 probe；
+# 部分通过、代码结构可用时进入 repair；严重失败或需要探索新解法时进入 targeted regen。
+# repair prompt 强调保留已通过行为，regen prompt 强调重新推导并通过 style 制造候选差异。
+# 这种“先根据执行反馈选动作，再构造对应 prompt”的方式也是 STAR-CG v2 路由层的前身。
 
 INITIAL_STYLES = [
     "Use the simplest correct implementation.",
@@ -599,6 +616,11 @@ REGEN_STYLES = [
 
 
 def build_initial_messages(task: str) -> list[dict[str, str]]:
+    """构造 adaptive 的初始 probe prompt。
+
+    system prompt 固定可执行代码的输出协议，user prompt 只注入当前 task。
+    这一阶段保持单候选和低成本，生成结果经过可见测试后才决定是否扩展计算。
+    """
     system_prompt = """You are a Python programming assistant. Solve the task carefully and answer in exactly this structure.
 
 Important:
@@ -687,6 +709,12 @@ def summarize_passed_tests(test_results: list[dict[str, Any]], max_items: int = 
 
 
 def build_repair_messages(task: str, current_code: str, test_results: list[dict[str, Any]]) -> list[dict[str, str]]:
+    """为部分通过且代码结构可用的样本构造局部 repair prompt。
+
+    user prompt 依次放入原任务、当前代码、已通过测试和失败诊断；已通过测试用于
+    约束修复不能破坏已有行为，失败诊断用于指出需要修改的局部逻辑。该过程不读取
+    reference code，模型能看到的监督信号仅来自任务文本和可见测试的执行结果。
+    """
     system_prompt = """You are a Python code repair assistant.
 
 Important:
@@ -744,6 +772,12 @@ def build_targeted_regen_messages(
     candidate_id: int,
     total_candidates: int,
 ) -> list[dict[str, str]]:
+    """为严重失败样本构造 targeted regeneration prompt。
+
+    与 repair 不同，regen 明确要求不要复制失败实现，而要根据任务和失败证据重新推导。
+    candidate_id 对应不同 REGEN_STYLES，使多候选在算法简洁性、边界条件和泛化性上
+    形成受控差异；随后仍由同一可见测试执行器和 selector 统一评分。
+    """
     style = REGEN_STYLES[candidate_id % len(REGEN_STYLES)]
     failed_feedback = summarize_failed_tests(test_results)
     passed_feedback = summarize_passed_tests(test_results)
@@ -849,7 +883,11 @@ def generate_batch(
     import torch
 
     prompts = [format_chat(tokenizer, messages) for messages in messages_batch]
-    inputs = tokenizer(prompts, return_tensors="pt", padding=True)
+    max_input_tokens = int(os.environ.get("A5_MAX_INPUT_TOKENS", "4096"))
+    tokenizer_kwargs: dict[str, Any] = {"return_tensors": "pt", "padding": True}
+    if max_input_tokens > 0:
+        tokenizer_kwargs.update({"truncation": True, "max_length": max_input_tokens})
+    inputs = tokenizer(prompts, **tokenizer_kwargs)
 
     device = next(model.parameters()).device
     inputs = {key: value.to(device) for key, value in inputs.items()}
@@ -914,7 +952,11 @@ def make_candidate(
 
 
 def case_failure_route(case: dict[str, Any]) -> str:
-    """Return adaptive route for current best candidate."""
+    """Return adaptive route for current best candidate.
+
+    这是 adaptive 方法的核心：先用最低成本 initial candidate 探测样本难度，
+    再按测试通过情况分配额外预算。它是 v2 route_case 的前身。
+    """
     best = select_best_candidate(case["candidates"])
 
     if best["passed"]:
@@ -937,6 +979,7 @@ def case_failure_route(case: dict[str, Any]) -> str:
 
 
 def finalise_case(case: dict[str, Any]) -> None:
+    """记录 initial/final 对比结果，供指标统计和 case analysis 使用。"""
     best = select_best_candidate(case["candidates"])
     initial = case["candidates"][0]
 
@@ -967,6 +1010,7 @@ def run_initial_generation(
     tokenizer: Any,
     args: argparse.Namespace,
 ) -> list[dict[str, Any]]:
+    """执行 single baseline，并为 adaptive 路由提供初始测试反馈。"""
     messages_batch_all = [build_initial_messages(task) for task in tasks]
     responses: list[GenerationResult] = []
 
@@ -1027,6 +1071,13 @@ def run_adaptive_steps(
     tokenizer: Any,
     args: argparse.Namespace,
 ) -> None:
+    """执行 adaptive test-time reasoning。
+
+    Step A 根据 initial failure route 分流；
+    Step B 对部分通过样本做 Reflexion repair；
+    Step C 对 0 通过或严重错误样本做 targeted Best-of-K regeneration；
+    Step D 对 regeneration 后的最佳部分通过候选再做一次 repair。
+    """
     # Step A: route by initial failure type.
     repair_items: list[tuple[int, list[dict[str, str]], dict[str, Any]]] = []
     regen_items: list[tuple[int, int, list[dict[str, str]], dict[str, Any]]] = []

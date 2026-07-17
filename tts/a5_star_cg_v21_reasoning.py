@@ -12,6 +12,11 @@ low-risk pieces:
 This is an experimental branch for measuring whether better evidence handling
 and repair specialization can improve SimPO without changing the main routing
 framework.
+
+中文说明：
+- v2.1 不是重新实现一套 STAR-CG，而是在 v2 主流程上做低风险 patch。
+- 它只替换两个关键点：failure analysis 和 repair prompt；同时增加 selector audit。
+- 这样可以比较“证据处理和修复提示词优化”本身是否有效，而不把变量混到路由框架里。
 """
 from __future__ import annotations
 
@@ -29,8 +34,13 @@ from a5_star_cg_reasoning import failed_summary, passed_summary
 
 ENTRY_RE = re.compile(r"Implement the solution using this exact entry function signature:\s*```python\s*(def\s+[A-Za-z_][A-Za-z_0-9]*\s*\(.*?\):)", re.S)
 
+# v2.1 从 task prompt 中反向解析 required entry function。
+# 这用于识别“模型写了 helper 但没有写 public entry function”的常见失败。
+# 常见于java等结构严谨的语言编写，或者微调模型在接口漂移时。
+
 
 def infer_required_name_from_task(task: str) -> str:
+    """从 prompt 中提取 visible tests 要求的 public entry function 名。"""
     match = ENTRY_RE.search(task or "")
     if not match:
         return ""
@@ -39,6 +49,7 @@ def infer_required_name_from_task(task: str) -> str:
 
 
 def defined_functions(code: str) -> set[str]:
+    """静态解析候选代码中实际定义了哪些函数，用于检测 signature/entry 错误。"""
     try:
         tree = ast.parse(code or "")
     except SyntaxError:
@@ -47,6 +58,11 @@ def defined_functions(code: str) -> set[str]:
 
 
 def has_top_level_demo_code(code: str) -> bool:
+    """检测候选是否混入 demo/test/print/main 等顶层代码。
+
+    这类输出格式问题在小模型和微调模型中很常见，会导致明明函数逻辑接近，
+    但评测时因为额外输出或顶层 assert 失败。
+    """
     text = code or ""
     if "__main__" in text:
         return True
@@ -110,7 +126,17 @@ def analyze_failures_v21(
 
 
 def build_repair_messages_v21(task: str, code: str, results: list[dict[str, Any]], hints: str):
-    """Repair prompt that emphasizes minimal edits and preserving passed tests."""
+    """构造 v2.1 的保守修复 prompt。
+
+    相比 v1/v2，v2.1 不鼓励模型大范围重写，而是明确要求“最小必要修改”：
+    prompt 按 task -> 当前代码 -> 已通过测试 -> 失败反馈 -> hints -> repair policy
+    的顺序组织，让模型先识别必须保留的行为，再定位需要修改的局部逻辑。
+
+    这一版还额外强调 public entry、顶层 demo/print/assert 清理和完整代码输出，
+    用于缓解微调模型常见的接口漂移、夹带示例代码和修复时回归等问题。
+    """
+    # system prompt 固定行为边界与输出协议；user prompt 注入当前样本的结构化证据。
+    # 两者分离后，模型约束在所有样本上保持一致，而测试反馈只随 case 变化。
     system = """You are a Python code repair assistant.
 - /no_think
 - Do not output <think> blocks.
@@ -151,6 +177,11 @@ Final code:
 
 
 def candidate_score_breakdown(candidate: dict[str, Any], initial: dict[str, Any]) -> dict[str, Any]:
+    """把 selector 用到的关键信息展开，方便 case analysis。
+
+    v2 selector 本身返回一个排序 key；v2.1 将这个 key 和候选 metadata 保存下来，
+    用于解释“为什么这个候选被选中，哪些候选被拒绝”。
+    """
     errors = sorted({r.get("error_type") for r in candidate.get("test_results", []) if not r.get("passed") and r.get("error_type")})
     return {
         "candidate_id": candidate.get("candidate_id"),
@@ -168,6 +199,11 @@ def candidate_score_breakdown(candidate: dict[str, Any], initial: dict[str, Any]
 
 
 def enrich_case_audit(cases: list[dict[str, Any]]) -> None:
+    """为每个 case 增加 selector_audit 和 stage_costs。
+
+    selector_audit 用于报告中的案例分析；
+    stage_costs 用于拆分 initial/repair/regen/pattern 的 token 成本。
+    """
     for case in cases:
         cands = case.get("candidates", [])
         if not cands:
@@ -192,6 +228,7 @@ def enrich_case_audit(cases: list[dict[str, Any]]) -> None:
 
 
 def build_why_selected(case: dict[str, Any], selected: dict[str, Any] | None) -> str:
+    """生成一句可读解释，描述最终候选被选中的主要原因。"""
     if not selected:
         return "No selected candidate audit available."
     if selected.get("candidate_type") == "initial":
@@ -206,6 +243,7 @@ def build_why_selected(case: dict[str, Any], selected: dict[str, Any] | None) ->
 
 
 def build_metrics_v21(cases: list[dict[str, Any]], args: argparse.Namespace, elapsed: float, mode_name: str = "full") -> dict[str, Any]:
+    """在 v2 metrics 基础上追加 v2.1 特有指标。"""
     metrics = v2.build_metrics(cases, args, elapsed, mode_name)
     metrics["pipeline"] = f"STAR-CG v2.1 ({mode_name}): v2 + refined failure classes + minimal repair prompt + selector audit"
     metrics["v21_refined_failure_cases"] = sum(1 for c in cases if c.get("failure_analysis", {}).get("v21_failure_refinements"))
@@ -222,6 +260,11 @@ def build_metrics_v21(cases: list[dict[str, Any]], args: argparse.Namespace, ela
 
 
 def patch_v2() -> None:
+    """把 v2 的 failure analyzer 和 repair prompt 替换为 v2.1 版本。
+
+    这是 v2.1 的核心工程技巧：复用 v2 完整 pipeline，
+    只测量细粒度失败识别和保守 repair prompt 的增量贡献。
+    """
     if not hasattr(v2, "_ORIGINAL_ANALYZE_FAILURES"):
         v2._ORIGINAL_ANALYZE_FAILURES = v2.analyze_failures
     if not hasattr(v2, "_ORIGINAL_BUILD_REPAIR_MESSAGES"):
@@ -231,6 +274,7 @@ def patch_v2() -> None:
 
 
 def run_once(rows: list[dict[str, Any]], model: Any, tok: Any, args: argparse.Namespace, mode: str):
+    """运行一次 v2.1，并在 v2 输出基础上补 selector audit。"""
     t0 = time.time()
     cases = v2.run_v2_pipeline(rows, model, tok, args, mode)
     enrich_case_audit(cases)

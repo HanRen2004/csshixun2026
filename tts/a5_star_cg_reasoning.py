@@ -15,6 +15,13 @@ Pipeline:
 
 Reference code is never used for signature/hints/prompts/candidates; it is only
 used for optional token-F1 logging when present.
+
+中文说明：
+- 本文件是 STAR-CG v1 的主实现，重点展示“可执行测试反馈如何转化为推理增强”。
+- 代码生成、修复、重生成、模板候选全部只看题面和 visible tests；
+  reference code 只用于离线 token-F1 分析，不参与 prompt、候选构造或最终选择。
+- v1 的核心思想是：先用 single 生成，再用 failed assert / actual-expected 构造反例提示，
+  然后按失败情况触发 repair 或 targeted regeneration，最后用 visible tests 选择候选。
 """
 from __future__ import annotations
 
@@ -34,6 +41,8 @@ WRAPPERS = {"set","list","tuple","dict","sorted","len","sum","min","max","abs","
 SEVERE = {"syntax_error","name_error","type_error","recursion_error","timeout"}
 
 # -------------------- data utils --------------------
+# 这一段是轻量数据工具。STAR-CG 的输入可能来自 json/jsonl/parquet，
+# 因此先统一成 row dict，再由后续的签名推断、执行评分和 prompt 构造复用。
 def progress_iter(iterable: Iterable[Any], *, total: int | None = None, desc: str = "", unit: str = "it"):
     if tqdm is None:
         return iterable
@@ -71,6 +80,9 @@ def batches(xs: list[Any], n: int):
     for i in range(0, len(xs), n): yield i, xs[i:i+n]
 
 # -------------------- row/signature --------------------
+# Fair Signature Alignment：
+# 只从 visible tests 中出现的函数调用推断入口函数名和参数个数。
+# 这样可以避免使用 reference code 泄露答案，同时显著降低“函数名写错”导致的失败。
 def row_tests(row: dict[str, Any]) -> list[str]:
     return listify(row.get("test_list")) + listify(row.get("challenge_test_list"))
 
@@ -95,6 +107,11 @@ def test_calls(test: str) -> list[tuple[str,int]]:
     return calls
 
 def infer_signature(row: dict[str, Any]) -> str:
+    """从 visible tests 中推断 public entry function。
+
+    例：assert check(73) == True -> def check(arg0):
+    这里的 arg0 只是占位参数名，真正重要的是函数名和参数个数。
+    """
     counts, order = {}, []
     for t in row_tests(row):
         for c in test_calls(t):
@@ -112,6 +129,11 @@ def parse_sig(sig: str) -> tuple[str, list[str]]:
     return m.group(1), [a.strip() for a in m.group(2).split(',') if a.strip()]
 
 def build_task(row: dict[str, Any]) -> str:
+    """构造给模型看的任务文本。
+
+    这里会把题面、visible tests、以及 fair signature alignment 得到的入口签名
+    一起写入 prompt。注意：这里不读取 reference code。
+    """
     prompt = first_text(row, ("prompt","instruction","question","task","text"))
     inp = first_text(row, ("input","query"))
     task = f"{prompt}\n\n{inp}" if prompt and inp else (prompt or inp)
@@ -129,6 +151,11 @@ def build_task(row: dict[str, Any]) -> str:
     return task
 
 # -------------------- execution/scoring --------------------
+# 执行评分层：
+# 1. 抽取模型最终代码；
+# 2. 对每条 visible test 单独运行；
+# 3. 对 failed assert 尽量提取 actual/expected；
+# 4. 将 passed_tests / total_tests 作为候选选择器的主要分数。
 def strip_think(s: Any) -> str:
     s = str(s or "")
     s = THINK_BLOCK_RE.sub("", s)
@@ -174,6 +201,11 @@ def unparse(x: ast.AST) -> str:
     except Exception: return ""
 
 def diagnose(code: str, test: str, setup: str, timeout: float) -> dict[str, Any] | None:
+    """对形如 ``assert f(x) == y`` 的测试提取 actual/expected。
+
+    普通 traceback 只告诉我们 AssertionError，但 STAR-CG 需要知道“错在哪里”。
+    因此这里会把左右表达式分别执行出来，用于后续构造 counterexample hints。
+    """
     try: mod = ast.parse(test)
     except SyntaxError: return None
     if not mod.body or not isinstance(mod.body[0], ast.Assert): return None
@@ -219,6 +251,11 @@ def token_f1(pred: str, ref: str) -> float:
     return 2*prec*rec/(prec+rec)
 
 # -------------------- hints/templates --------------------
+# 提示与模板候选层：
+# - pattern_hints 是 v1 中较强的任务特化规则，能把常见失败转成自然语言提示；
+# - counterexample_hints 会合并 failed assert 的 actual/expected；
+# - template_candidate 在高置信题型上直接构造一个规则候选。
+# 这也是 v1 提升明显但需要讨论泛化边界的原因：模板对部分题型很强，但可能偏闭集。
 def pattern_hints(task: str) -> list[str]:
     t, hs = task.lower(), []
     if "first and last occurrence" in t:
@@ -240,6 +277,12 @@ def pattern_hints(task: str) -> list[str]:
     return hs
 
 def counterexample_hints(task: str, results: list[dict[str, Any]]) -> str:
+    """把执行失败转成可读、可操作的反例提示。
+
+    例如模型输出和期望值不一致时，会生成：
+    “当前代码在某测试上 produced X but expected Y”。
+    这比只把 AssertionError 丢给模型更明确。
+    """
     hs = pattern_hints(task)
     for r in results:
         if r.get("passed"): continue
@@ -256,6 +299,11 @@ def counterexample_hints(task: str, results: list[dict[str, Any]]) -> str:
     return "\n".join(f"- {h}" for h in out) if out else "No specific hint; use failed tests and actual-vs-expected values carefully."
 
 def template_candidate(task: str, sig: str) -> tuple[str,str] | None:
+    """根据已知题型生成一个 spec-template candidate。
+
+    这是 v1 的强增强点：当题面命中可靠模式时，直接构造一个可执行候选，
+    再交给 visible-test selector 判断是否采用。
+    """
     name, args = parse_sig(sig)
     if not name: return None
     t = task.lower()
@@ -311,7 +359,22 @@ def template_candidate(task: str, sig: str) -> tuple[str,str] | None:
     return None
 
 # -------------------- prompts/model --------------------
+# Prompt 与模型调用层：
+# 所有 prompt 都显式要求 /no_think、只返回 Final code、不要 demo/test/print。
+# 这对 Qwen3/Qwen2.5 这类小模型尤其重要，否则输出中容易混入解释或样例代码。
+# Prompt 构造采用 system/user 两段式：
+# - system prompt 定义“输出协议”和全局禁止项，如不输出 think、不要测试代码；
+# - user prompt 注入当前 task、visible tests、签名约束和本轮策略信息；
+# - 后续 repair/regen prompt 会额外注入 passed tests、failed tests、actual/expected
+#   以及 counterexample-guided hints，使模型看到的是结构化反馈而不是原始日志堆叠。
 def build_initial_messages(task: str) -> list[dict[str,str]]:
+    """构造初始生成 prompt。
+
+    Prompt 中最重要的约束有三类：
+    1. 输出格式约束：必须把可执行代码放在 Final code 的 Python code block 中；
+    2. 接口约束：必须实现 task 中由 visible tests 推断出的 public function；
+    3. 噪声约束：不要输出 demo、print、assert、main block 和 think block。
+    """
     system = """You are a Python programming assistant. Solve the task carefully and answer in exactly this structure.
 
 Important:
@@ -359,6 +422,14 @@ def passed_summary(results: list[dict[str,Any]], max_items=3) -> str:
     return "\n".join(ps[:max_items]) if ps else "No visible tests passed."
 
 def build_repair_messages(task, code, results, hints):
+    """构造 Reflexion-style repair prompt。
+
+    repair 不是重新做题，而是在当前候选的基础上利用 failed tests 和反例提示做局部修复。
+    prompt 中同时给出 passed tests，是为了提醒模型不要破坏已经正确的行为。
+    这里的 prompt 构造顺序是刻意设计的：先给原任务和当前代码，再给 passed tests，
+    然后给 failed tests，最后给 counterexample hints。这样模型会先知道“保留什么”，
+    再知道“修什么”，减少修复时的 regression。
+    """
     system = """You are a Python code repair assistant.
 - /no_think
 - Do not output <think> blocks.
@@ -395,6 +466,13 @@ Final code:
 
 REGEN_STYLES = ["Rethink from scratch and follow the counterexample hints.", "Focus on the exact contract and edge cases.", "Use a robust simple Python implementation and avoid copying failed code."]
 def build_regen_messages(task, code, results, hints, k, n):
+    """构造 targeted regeneration prompt。
+
+    当候选 0 通过或出现严重错误时，继续修补原代码往往不划算，
+    因此这里要求模型“从头重想”，并生成多个候选供 selector 选择。
+    与 repair prompt 不同，regen prompt 会明确要求不要复制失败代码；
+    同时通过 candidate k/n 和 REGEN_STYLES 引入轻微多样性，形成轻量 Best-of-N。
+    """
     system = """You are a Python programming assistant specialized in regenerating code after failures.
 - /no_think
 - Do not output <think> blocks.
@@ -447,7 +525,10 @@ def load_model(model_path: str):
 def generate(model, tok, msg_batches, max_new_tokens, do_sample, temperature, top_p):
     import torch
     prompts=[format_chat(tok,m) for m in msg_batches]
-    ins=tok(prompts, return_tensors="pt", padding=True)
+    max_input_tokens=int(os.environ.get("A5_MAX_INPUT_TOKENS", "4096"))
+    tok_kw={"return_tensors":"pt", "padding":True}
+    if max_input_tokens > 0: tok_kw.update({"truncation":True, "max_length":max_input_tokens})
+    ins=tok(prompts, **tok_kw)
     dev=next(model.parameters()).device
     ins={k:v.to(dev) for k,v in ins.items()}
     kw={"max_new_tokens":max_new_tokens,"pad_token_id":tok.pad_token_id,"eos_token_id":tok.eos_token_id,"do_sample":do_sample}
@@ -457,6 +538,9 @@ def generate(model, tok, msg_batches, max_new_tokens, do_sample, temperature, to
     return [{"text":tok.decode(o[plen:], skip_special_tokens=True), "new_tokens":len(o[plen:])} for o in outs]
 
 # -------------------- candidates/pipeline --------------------
+# 候选与主流程层：
+# 每个 candidate 都会被立即执行评分，最终选择不看模型自评，只看 visible-test 分数。
+# qkey/best/route 是 v1 selector 和路由策略的核心。
 def make_model_cand(row, ref, resp, cid, ctype, new_tokens, timeout):
     code=extract_code(resp); sc=score_code(code,row,timeout,True)
     return {"candidate_id":cid,"candidate_type":ctype,"response":resp,"code":code,"syntax_ok":sc["syntax_ok"],"passed":sc["passed"],"passed_tests":sc["passed_tests"],"total_tests":sc["total_tests"],"test_results":sc["test_results"],"token_f1":token_f1(code, ref),"new_tokens":new_tokens,"code_len":len(code)}
@@ -466,12 +550,23 @@ def make_code_cand(row, ref, code, cid, ctype, pattern, timeout):
     return {"candidate_id":cid,"candidate_type":ctype,"pattern_name":pattern,"response":"","code":code,"syntax_ok":sc["syntax_ok"],"passed":sc["passed"],"passed_tests":sc["passed_tests"],"total_tests":sc["total_tests"],"test_results":sc["test_results"],"token_f1":token_f1(code, ref),"new_tokens":0,"code_len":len(code)}
 
 def qkey(c):
+    """v1 候选排序键。
+
+    优先级：通过测试数 > 语法正确 > 候选类型加权 > 代码简洁性。
+    template/repair 会有轻微 bonus，但不能覆盖 passed_tests 这个主指标。
+    """
     bonus={"template_hint":3,"repair":2,"post_repair":2,"targeted_regen":1,"initial":0}.get(c.get("candidate_type",""),0)
     return (int(c.get("passed_tests",0)), int(bool(c.get("syntax_ok",False))), bonus, -int(c.get("code_len",0)))
 
 def best(cands): return max(cands, key=qkey)
 
 def route(case):
+    """根据当前最佳候选的失败状态决定下一步动作。
+
+    - 全通过：accept；
+    - 部分通过：说明主体逻辑可能接近，优先 repair；
+    - 0 通过或严重错误：优先 targeted regeneration。
+    """
     b=best(case["candidates"])
     if b["passed"]: return "accept"
     if b["total_tests"] == 0: return "accept"
@@ -480,6 +575,7 @@ def route(case):
     return "targeted_regen" if (errs & SEVERE or True) else "repair"
 
 def initial_stage(rows,tasks,refs,model,tok,args):
+    """第一阶段：对每个样本做一次 deterministic initial generation 并评分。"""
     all_msgs=[build_initial_messages(t) for t in tasks]
     outputs=[]
     for start,b in progress_iter(
@@ -502,6 +598,14 @@ def initial_stage(rows,tasks,refs,model,tok,args):
     return cases
 
 def star_steps(cases,rows,model,tok,args):
+    """STAR-CG v1 的增强阶段。
+
+    流程：
+    1. 对失败样本生成 counterexample hints；
+    2. 尝试 spec-template candidate；
+    3. 根据 route 触发 repair 或 targeted regeneration；
+    4. 可选地对 regeneration 后的最佳部分通过候选再 repair。
+    """
     # hints + template candidate
     for i,case in progress_iter(enumerate(cases), total=len(cases), desc="build hints/templates", unit="case"):
         b=best(case["candidates"])
@@ -584,6 +688,7 @@ def star_steps(cases,rows,model,tok,args):
                 print(f"post repair case={i}: {before['passed_tests']}/{before['total_tests']} -> {cand['passed_tests']}/{cand['total_tests']}", flush=True)
 
 def finalize(case):
+    """把 initial/final 结果写回 case，方便后续统一统计和 case analysis。"""
     init=case["candidates"][0]; b=best(case["candidates"])
     for pref,c in [("initial",init),("final",b)]:
         case[f"{pref}_code"]=c["code"]; case[f"{pref}_syntax_ok"]=c["syntax_ok"]; case[f"{pref}_passed"]=c["passed"]; case[f"{pref}_passed_tests"]=c["passed_tests"]; case[f"{pref}_total_tests"]=c["total_tests"]; case[f"{pref}_test_results"]=c["test_results"]; case[f"{pref}_token_f1"]=c["token_f1"]
@@ -594,6 +699,11 @@ def agg(cases,pref):
     return {f"{pref}_syntax_pass_rate":syntax/n,f"{pref}_pass_at_1":pt/n,f"{pref}_avg_test_pass_rate":passed/total if total else None,f"{pref}_passed_tasks":pt,f"{pref}_total_tests":total,f"{pref}_passed_tests":passed,f"{pref}_avg_code_token_f1":f1}
 
 def metrics(cases,args,elapsed):
+    """汇总 STAR-CG v1 的核心指标。
+
+    这里同时统计 pass@1、avg test pass、passed tests、token 成本、候选数、
+    template/repair/regen 尝试次数以及 regression_count。
+    """
     ini=agg(cases,"initial"); fin=agg(cases,"final")
     failed=[c for c in cases if not c["initial_passed"]]; adapt=[c for c in failed if c["final_passed"]]
     improved=[c for c in cases if c["final_passed_tests"]>c["initial_passed_tests"]]; worsened=[c for c in cases if c["final_passed_tests"]<c["initial_passed_tests"]]

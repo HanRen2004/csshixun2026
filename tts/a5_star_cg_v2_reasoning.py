@@ -9,6 +9,14 @@ selection. Reference code is only used for offline token-F1 logging.
 
 Important limitation: the default metrics are visible-test adaptation metrics.
 Hidden-test generalization still requires held-out tests or external evaluation.
+
+中文说明：
+- 本文件是 STAR-CG v2 的主实现。v2 保留 v1 的“测试反馈 -> 候选增强 -> selector”
+  主线，但将失败分析、路由决策、候选选择和可信边界评估显式结构化。
+- v2 的关键变化不是增加更多候选，而是让每个候选为什么生成、为什么被选中、
+  是否可能造成回退，都能在 cases.jsonl/metrics.json 中被追踪。
+- 默认结果仍是 visible-test adaptation；如果需要讨论泛化，应使用 holdout split
+  或外部 hidden-test evaluator。
 """
 from __future__ import annotations
 
@@ -65,6 +73,10 @@ FAILURE_CLASSES = {
     "unknown_failure",
 }
 
+# v2 用 failure class 替代 v1 中较松散的字符串提示。
+# 这些类别会驱动 route_case：例如 signature_mismatch 更适合 repair，
+# timeout/recursion 更适合 targeted regeneration，高置信模式才触发 pattern candidate。
+
 TYPE_PRIORITY = {
     "initial": 7,
     "minimal_repair": 6,
@@ -72,6 +84,9 @@ TYPE_PRIORITY = {
     "pattern_candidate": 5,
     "targeted_regeneration": 4,
 }
+
+# 候选类型优先级只在 visible score 接近时发挥作用。
+# 这样可以避免“模板/修复候选因为类型 bonus 而压过测试分数更好的候选”。
 
 
 def load_model_v2(model_path: str, device_map: str):
@@ -141,6 +156,14 @@ def infer_signature_from_tests(tests: list[str]) -> str:
 
 
 def build_task_v2(row: dict[str, Any], adaptation_tests: list[str], signature: str) -> str:
+    """构造 v2 prompt。
+
+    与 v1 不同，v2 支持把 visible tests 拆成 adaptation_tests 和 holdout_tests：
+    - adaptation_tests 用于生成、修复、选择；
+    - holdout_tests 只在最终候选上评估，用来说明 visible adaptation 的可信边界。
+    这个函数只构造“任务级 prompt”，也就是模型需要解决什么、必须暴露哪个入口函数、
+    以及可用于适配的 visible tests 是哪些；它不会注入 reference code。
+    """
     prompt = ""
     for key in ("prompt", "instruction", "question", "task", "text"):
         if str(row.get(key) or "").strip():
@@ -166,6 +189,11 @@ def build_task_v2(row: dict[str, Any], adaptation_tests: list[str], signature: s
 
 
 def evidence_from_result(r: dict[str, Any]) -> dict[str, Any]:
+    """把单条失败测试压缩成结构化 evidence。
+
+    evidence 是 v2 的中间语言：后续 failure class、hints、route decision 都基于它，
+    避免直接把冗长 traceback 原样塞进 prompt。
+    """
     diag = r.get("diagnosis") or {}
     stderr = r.get("stderr") or ""
     tail = stderr.splitlines()[-1] if stderr.splitlines() else stderr
@@ -179,7 +207,8 @@ def evidence_from_result(r: dict[str, Any]) -> dict[str, Any]:
         "stderr_tail": tail[:500],
     }
 
-
+# analysize failures 的目标是把测试反馈压缩成可解释的 failure class + evidence。
+# 工具层面细化之一
 def analyze_failures(
     task: str,
     code: str,
@@ -298,7 +327,7 @@ def unique(items: Iterable[str]) -> list[str]:
             seen.add(x)
     return out
 
-
+# 反例hints构造
 def build_counterexample_hints(
     task: str,
     failure_analysis: dict[str, Any],
@@ -306,6 +335,10 @@ def build_counterexample_hints(
     enable_task_specific_hints: bool = True,
 ) -> dict[str, Any]:
     """Build general and optional task-specific hints from failure evidence."""
+    # v2 的 prompt 构造分成两层：
+    # 1. failure_analysis 将执行反馈压缩为 failure class + evidence；
+    # 2. build_counterexample_hints 再把这些结构化证据翻译成模型可读的修复提示。
+    # 这样 repair/regen prompt 不需要塞入完整 traceback，也更容易跨模型复用。
     general: list[str] = []
     task_specific: list[str] = []
     primary = failure_analysis.get("primary_failure_class")
@@ -418,6 +451,11 @@ def make_candidate(
     new_tokens: int = 0,
     extra: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    """统一构造并评分一个候选。
+
+    所有来源的候选（initial / repair / regeneration / pattern）都会走同一套
+    score_code 和 metadata 记录，因此 selector 可以公平比较它们。
+    """
     sc = score_code(code, row, timeout, True)
     cand = {
         "candidate_id": cid,
@@ -461,6 +499,11 @@ def candidate_score_key(candidate: dict[str, Any], initial: dict[str, Any]) -> t
 
 
 def select_final_candidate(candidates: list[dict[str, Any]]) -> tuple[dict[str, Any], bool]:
+    """选择最终候选，并执行 regression control。
+
+    如果增强候选的 passed_tests 低于 initial，直接回退到 initial。
+    这保证了 test-time enhancement 不会破坏已经正确的样本。
+    """
     initial = candidates[0]
     best = max(candidates, key=lambda c: candidate_score_key(c, initial))
     regression_control = False
@@ -471,6 +514,7 @@ def select_final_candidate(candidates: list[dict[str, Any]]) -> tuple[dict[str, 
 
 
 def run_initial_stage(cases: list[dict[str, Any]], model: Any, tok: Any, args: argparse.Namespace) -> None:
+    """v2 第一阶段：生成 initial candidate 并记录 initial_* 指标。"""
     messages = [build_initial_messages(c["task"]) for c in cases]
     outputs: list[dict[str, Any]] = []
     for _, batch in progress_iter(
@@ -499,8 +543,19 @@ def run_v2_pipeline(
     args: argparse.Namespace,
     mode_name: str = "full",
 ) -> list[dict[str, Any]]:
+    """STAR-CG v2 主流程。
+
+    1. 构造 adaptation/holdout row；
+    2. initial generation + visible-test scoring；
+    3. structured failure analysis；
+    4. route_case 决定 repair / regeneration / pattern candidate；
+    5. robust selector + regression control；
+    6. 可选 holdout evaluation。
+    """
     cases: list[dict[str, Any]] = []
     for i, row in enumerate(rows):
+        # 这里将 visible tests 拆成“用于适配”和“用于边界验证”的两部分。
+        # 不开启 holdout 时，所有 visible tests 都参与 adaptation。
         tests = row_tests(row)
         adaptation_tests, holdout_tests = split_visible_tests(tests, args.holdout_mode if args.enable_holdout_split else "none")
         if not adaptation_tests and tests:
@@ -536,6 +591,8 @@ def run_v2_pipeline(
     regen_items: list[tuple[int, int, list[dict[str, str]], dict[str, Any]]] = []
 
     for i, case in progress_iter(enumerate(cases), total=len(cases), desc=f"v2 route {mode_name}", unit="case"):
+        # 对 initial candidate 做可解释失败分析，再把分析结果转成 hints 和路由动作。
+        # 这一段是 v2 相比 v1 最核心的结构化改动。
         init = case["candidates"][0]
         fa = analyze_failures(case["task"], init["code"], init["test_results"], init["passed_tests"], init["total_tests"])
         hints = build_counterexample_hints(case["task"], fa, args.enable_general_hints, args.enable_task_specific_hints)
@@ -549,6 +606,8 @@ def run_v2_pipeline(
         case["actions"].append({"stage": "route", "actions": actions, "reason": reason})
 
         if "pattern_candidate" in actions:
+            # pattern candidate 是“规则候选”，只在 failure confidence 足够高时触发。
+            # 它不直接替代模型输出，仍然要通过同一个 selector。
             pc = generate_pattern_candidate(case["task"], case["inferred_signature"], fa, hints)
             if pc:
                 cid = len(case["candidates"])
@@ -565,7 +624,13 @@ def run_v2_pipeline(
                 case["actions"].append({"stage": "pattern_candidate", "to_candidate_id": cid, "pattern_name": pc["pattern_name"], "passed_tests": cand["passed_tests"]})
 
         selected_so_far, _ = select_final_candidate(case["candidates"])
+        # repair/regen 基于当前 selector 认为最好的候选继续扩展，而不是固定修 initial。
+        # 这样 template candidate 如果已经更好，也可以成为 repair 的起点。
         prompt_hints = hints.get("final_hints") if (args.enable_general_hints or args.enable_task_specific_hints) else "Use the failed tests and execution feedback carefully."
+        # prompt_hints 是 v2 prompt 构造的关键接口：
+        # route_case 只决定“做什么动作”，prompt_hints 决定“把哪些证据告诉模型”。
+        # 通过 enable_general_hints / enable_task_specific_hints 可以在消融实验中关闭提示层，
+        # 从而区分 routing/selector 与提示词本身的贡献。
 
         if "minimal_repair" in actions or "hint_guided_repair" in actions:
             ctype = "minimal_repair" if "minimal_repair" in actions and "hint_guided_repair" not in actions else "hint_guided_repair"
@@ -597,6 +662,7 @@ def run_v2_pipeline(
                 cases[i]["actions"].append({"stage": "targeted_regeneration", "from_candidate_id": before["candidate_id"], "to_candidate_id": cid, "regen_id": k, "passed_tests": cand["passed_tests"]})
 
     for case in progress_iter(cases, total=len(cases), desc=f"v2 finalize {mode_name}", unit="case"):
+        # 最终选择阶段再次执行 regression control，并在需要时评估 holdout tests。
         final, regression = select_final_candidate(case["candidates"])
         initial = case["candidates"][0]
         case["final_selected_candidate_id"] = final["candidate_id"]
@@ -628,6 +694,7 @@ def run_v2_pipeline(
 
 
 def aggregate(cases: list[dict[str, Any]], pref: str) -> dict[str, Any]:
+    """聚合 initial/final 指标。pref 用于复用同一套统计逻辑。"""
     n = len(cases)
     if not n:
         return {}
@@ -651,6 +718,11 @@ def aggregate(cases: list[dict[str, Any]], pref: str) -> dict[str, Any]:
 
 
 def build_metrics(cases: list[dict[str, Any]], args: argparse.Namespace, elapsed: float, mode_name: str = "full") -> dict[str, Any]:
+    """构造 v2 metrics.json。
+
+    除常规 pass@1 / avg test pass 外，v2 还记录 improved/worsened/regression、
+    pattern/repair/regen 尝试次数、候选总数、token 总数、holdout 指标等。
+    """
     ini = aggregate(cases, "initial")
     fin = aggregate(cases, "final")
     failed = [c for c in cases if not c.get("initial_passed")]
@@ -714,6 +786,13 @@ def build_metrics(cases: list[dict[str, Any]], args: argparse.Namespace, elapsed
 
 
 def write_outputs(outdir: Path, metrics: dict[str, Any], cases: list[dict[str, Any]], ablation_rows: list[dict[str, Any]] | None = None) -> None:
+    """写出 v2 所有分析产物。
+
+    - star_cg_v2_metrics.json：总指标；
+    - star_cg_v2_cases.jsonl：逐样本候选、路由、失败分析；
+    - star_cg_v2_failure_stats.json：failure class 分布；
+    - star_cg_v2_ablation_table.md：消融或单次运行摘要。
+    """
     outdir.mkdir(parents=True, exist_ok=True)
     (outdir / "star_cg_v2_metrics.json").write_text(json.dumps(metrics, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     with (outdir / "star_cg_v2_cases.jsonl").open("w", encoding="utf-8") as f:
@@ -783,6 +862,10 @@ def clone_args(args: argparse.Namespace, **updates: Any) -> argparse.Namespace:
 
 
 def ablation_args(args: argparse.Namespace, mode: str) -> argparse.Namespace:
+    """将一个 ablation mode 转换成实际开关。
+
+    full / w/o_template / w/o_hints / w/o_adaptive 对应报告中的消融表。
+    """
     if mode == "full":
         return clone_args(args)
     if mode == "w/o_template":

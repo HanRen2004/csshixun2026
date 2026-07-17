@@ -14,6 +14,7 @@ PROJECT_ROOT = SCRIPT_DIR.parents[1]
 COMMANDS = {
     "mbpp_sanitized": [sys.executable, str(SCRIPT_DIR / "prepare_mbpp_sanitized.py")],
     "gsm8k": [sys.executable, str(SCRIPT_DIR / "prepare_gsm8k.py")],
+    "extended_ood": [sys.executable, str(SCRIPT_DIR / "prepare_extended_datasets.py")],
 }
 
 
@@ -31,7 +32,10 @@ def main() -> None:
         if name not in COMMANDS:
             supported = ", ".join(sorted(COMMANDS))
             raise SystemExit(f"Unsupported dataset `{name}`. Supported: {supported}")
-        cmd = COMMANDS[name] + ["--split", args.split, "--limit", str(args.limit)]
+        if name == "extended_ood":
+            cmd = COMMANDS[name] + ["--limit", str(args.limit or 100)]
+        else:
+            cmd = COMMANDS[name] + ["--split", args.split, "--limit", str(args.limit)]
         print("[prepare]", " ".join(cmd))
         subprocess.run(cmd, cwd=PROJECT_ROOT, check=True)
 

@@ -348,6 +348,7 @@ def unified_to_mbpp_row(row: dict[str, Any]) -> dict[str, Any]:
         "challenge_test_list": [],
         "output": row.get("reference_solution", ""),
         "test_setup_code": row.get("metadata", {}).get("test_setup_code", ""),
+        "entry_signature": row.get("signature", ""),
     }
 
 

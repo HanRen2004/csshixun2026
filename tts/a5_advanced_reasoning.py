@@ -38,6 +38,14 @@ python tts/a5_advanced_reasoning.py \
   --batch_size 4 \
   --max_new_tokens 1024 \
   --repair_max_new_tokens 1024
+
+中文说明：
+- 本文件是 A5 进阶 baseline 的统一 runner，覆盖 single、Best-of-N、
+  self-consistency、repair、bon_repair 等方法。
+- 它的目的不是实现最终 STAR-CG，而是提供可比较的 test-time scaling 基线：
+  同一模型、同一数据、同一执行评分器下，比较候选数、修复轮数、token 成本和收益。
+- 后续 STAR-CG 的很多组件都继承自这里：fair signature alignment、
+  visible-test execution、actual/expected diagnosis、candidate selector。
 """
 
 from __future__ import annotations
@@ -231,7 +239,7 @@ def build_task(row: dict[str, Any], include_tests: bool = True, include_signatur
         task = f"{task}\n\nYour code should pass these tests:\n" + "\n".join(tests)
 
     if include_signature:
-        signature = infer_entry_signature_from_tests(row)
+        signature = normalize_text(row.get("entry_signature") or row.get("signature")) or infer_entry_signature_from_tests(row)
         if signature:
             task = (
                 f"{task}\n\n"
@@ -591,6 +599,13 @@ def compare_initial_final(cases: list[dict[str, Any]]) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 # Prompt templates
 # ---------------------------------------------------------------------------
+# 这里是进阶 baseline 的 prompt 层：
+# - initial prompt 支持 candidate style，用于 Best-of-N / self-consistency；
+# - repair prompt 对应 Reflexion，把执行反馈回填给模型；
+# - 所有 prompt 都要求 /no_think 和 Final code，降低模型输出格式噪声。
+# 整体可拆为三类信息：task 描述“要解决什么”，candidate style 控制“从什么角度生成”，
+# execution feedback 描述“上一版代码哪里失败”。三者分离后，不同 TTS 方法可以共享同一任务
+# 和评测协议，只改变候选数量、生成策略或是否进入 repair，便于公平比较效果与成本。
 
 CANDIDATE_STYLES = [
     "Use the simplest correct implementation. Pay attention to exact function behavior.",
@@ -602,6 +617,13 @@ CANDIDATE_STYLES = [
 
 
 def build_initial_messages(task: str, candidate_id: int = 0, total_candidates: int = 1) -> list[dict[str, str]]:
+    """构造 initial generation prompt。
+
+    system prompt 固定输出协议、代码边界和禁止项；user prompt 承载任务文本，
+    并在 total_candidates > 1 时给不同候选注入轻微不同的 style。
+    这样 Best-of-N / self-consistency 获得可比较但不完全重复的候选，
+    同时各候选仍使用相同函数接口、可见测试和代码提取规则。
+    """
     style = CANDIDATE_STYLES[candidate_id % len(CANDIDATE_STYLES)]
 
     system_prompt = """You are a Python programming assistant. Solve the task carefully and answer in exactly this structure.
@@ -656,6 +678,11 @@ Only the code inside Final code will be evaluated."""
 
 
 def summarize_failed_tests(test_results: list[dict[str, Any]], max_items: int = 5) -> str:
+    """压缩 failed tests，用于 repair prompt。
+
+    这里会尽量包含 error type 和 actual-vs-expected 诊断，
+    对应 Reflexion 中“把环境反馈转成语言反馈”的步骤。
+    """
     parts: list[str] = []
 
     for result in test_results:
@@ -701,6 +728,14 @@ def summarize_passed_tests(test_results: list[dict[str, Any]], max_items: int = 
 
 
 def build_repair_messages(task: str, current_code: str, test_results: list[dict[str, Any]]) -> list[dict[str, str]]:
+    """构造 Reflexion-style repair prompt。
+
+    repair 方法只修当前最佳候选，不重新生成整个候选池；
+    因此成本低于 BoN+Repair，但也更依赖当前代码已经接近正确。
+    prompt 不读取 reference code，只注入当前代码及可见测试的结构化执行反馈：
+    passed_feedback 用于约束不能回归的行为，failed_feedback 提供 error type、
+    stderr 尾部和 actual-vs-expected，帮助模型把失败定位到具体逻辑。
+    """
     system_prompt = """You are a Python code repair assistant.
 
 Important:
@@ -814,7 +849,14 @@ def generate_batch(
     import torch
 
     prompts = [format_chat(tokenizer, messages) for messages in messages_batch]
-    inputs = tokenizer(prompts, return_tensors="pt", padding=True)
+    # HumanEval+ 等数据可能把完整测试程序放入 visible tests，单条文本可达数万字符。
+    # 执行评测仍使用完整测试；这里只限制送入模型的上下文，避免注意力显存按序列长度失控。
+    # 可在 runtime.env 中用 A5_MAX_INPUT_TOKENS 调高，设为 0 则关闭保护。
+    max_input_tokens = int(os.environ.get("A5_MAX_INPUT_TOKENS", "4096"))
+    tokenizer_kwargs: dict[str, Any] = {"return_tensors": "pt", "padding": True}
+    if max_input_tokens > 0:
+        tokenizer_kwargs.update({"truncation": True, "max_length": max_input_tokens})
+    inputs = tokenizer(prompts, **tokenizer_kwargs)
 
     device = next(model.parameters()).device
     inputs = {key: value.to(device) for key, value in inputs.items()}
@@ -845,6 +887,8 @@ def generate_batch(
 # ---------------------------------------------------------------------------
 # Candidate generation, scoring, repair
 # ---------------------------------------------------------------------------
+# 候选层是本文件和 STAR-CG 共享的核心思想：
+# 所有候选都必须通过本地 visible tests 执行评分，而不是依赖模型自评。
 
 def make_candidate(
     *,
@@ -858,6 +902,7 @@ def make_candidate(
     new_tokens: int,
     timeout: float,
 ) -> dict[str, Any]:
+    """从一次模型输出构造 candidate，并立即执行 visible tests 评分。"""
     clean_response = strip_think_blocks(response)
     code = extract_final_code(clean_response)
     score = score_code(code, row, timeout=timeout, diagnose=True)
@@ -882,9 +927,56 @@ def make_candidate(
 
 
 def select_best_candidate(candidates: list[dict[str, Any]]) -> dict[str, Any]:
+    """选择当前分数最高的候选。
+
+    baseline selector 主要看 passed_tests / syntax / rank bonus；
+    v2 的 robust selector 是在这个思想上继续细化风险控制。
+    """
     if not candidates:
         raise ValueError("No candidates to select from.")
     return max(candidates, key=candidate_quality_key)
+
+
+def candidate_behavior_signature(candidate: dict[str, Any]) -> tuple[Any, ...]:
+    """Represent observable behavior without comparing raw source text.
+
+    Two independently sampled programs are considered consistent when they
+    exhibit the same pass/fail pattern on the visible tests. Error classes are
+    retained for failed tests so that unrelated failures do not form a false
+    majority merely because both candidates failed.
+    """
+    results = candidate.get("test_results") or []
+    if not results:
+        return ("no_tests", bool(candidate.get("syntax_ok")))
+    return tuple(
+        (bool(result.get("passed")), "" if result.get("passed") else str(result.get("error_type") or "unknown"))
+        for result in results
+    )
+
+
+def select_self_consistent_candidate(candidates: list[dict[str, Any]]) -> dict[str, Any]:
+    """Select the strongest candidate from the majority behavior group."""
+    if not candidates:
+        raise ValueError("No candidates to select from.")
+    groups: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
+    for candidate in candidates:
+        groups.setdefault(candidate_behavior_signature(candidate), []).append(candidate)
+    winning_group = max(
+        groups.values(),
+        key=lambda group: (len(group), max(candidate_quality_key(candidate) for candidate in group)),
+    )
+    return max(winning_group, key=candidate_quality_key)
+
+
+def set_initial_selection(case: dict[str, Any], best: dict[str, Any]) -> None:
+    case["initial_selected_candidate_id"] = best["candidate_id"]
+    case["initial_code"] = best["code"]
+    case["initial_syntax_ok"] = best["syntax_ok"]
+    case["initial_passed"] = best["passed"]
+    case["initial_passed_tests"] = best["passed_tests"]
+    case["initial_total_tests"] = best["total_tests"]
+    case["initial_test_results"] = best["test_results"]
+    case["initial_token_f1"] = best["token_f1"]
 
 
 def run_generation_stage(
@@ -965,14 +1057,7 @@ def run_generation_stage(
 
     for case in progress_iter(cases, total=len(cases), desc="select initial best", unit="case"):
         best = select_best_candidate(case["candidates"])
-        case["initial_selected_candidate_id"] = best["candidate_id"]
-        case["initial_code"] = best["code"]
-        case["initial_syntax_ok"] = best["syntax_ok"]
-        case["initial_passed"] = best["passed"]
-        case["initial_passed_tests"] = best["passed_tests"]
-        case["initial_total_tests"] = best["total_tests"]
-        case["initial_test_results"] = best["test_results"]
-        case["initial_token_f1"] = best["token_f1"]
+        set_initial_selection(case, best)
 
     return cases
 
@@ -1074,9 +1159,9 @@ def run_repair_stage(
             )
 
 
-def finalize_cases(cases: list[dict[str, Any]]) -> None:
+def finalize_cases(cases: list[dict[str, Any]], selector: Any = select_best_candidate) -> None:
     for case in cases:
-        best = select_best_candidate(case["candidates"])
+        best = selector(case["candidates"])
         case["final_selected_candidate_id"] = best["candidate_id"]
         case["final_selected_candidate_type"] = best["candidate_type"]
         case["final_selected_round"] = best["round"]
@@ -1094,6 +1179,13 @@ def finalize_cases(cases: list[dict[str, Any]]) -> None:
 # ---------------------------------------------------------------------------
 
 def strategy_config(strategy: str, default_candidates: int, default_repair_rounds: int) -> tuple[int, int]:
+    """将策略名映射为候选数和修复轮数。
+
+    single: 1 个候选；
+    bon/self_consistency: 多候选、不修复；
+    repair: 单候选 + repair；
+    bon_repair/full: 多候选 + repair，是朴素 TTS 堆叠 baseline。
+    """
     if strategy == "single":
         return 1, 0
     if strategy in {"bon", "self_consistency"}:
@@ -1118,6 +1210,11 @@ def run_strategy(
     tokenizer: Any,
     args: argparse.Namespace,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """运行一个 test-time scaling 策略并返回 summary/cases。
+
+    这个函数是后续“复现 TTS 方法”的直接入口：同一套 runner 可以控制
+    candidate 数、repair 轮数、采样开关和 token budget。
+    """
     t0 = time.time()
 
     num_candidates, repair_rounds = strategy_config(
@@ -1144,6 +1241,11 @@ def run_strategy(
         timeout=args.timeout,
     )
 
+    selector = select_self_consistent_candidate if strategy == "self_consistency" else select_best_candidate
+    if strategy == "self_consistency":
+        for case in cases:
+            set_initial_selection(case, selector(case["candidates"]))
+
     if repair_rounds > 0:
         run_repair_stage(
             cases=cases,
@@ -1160,7 +1262,7 @@ def run_strategy(
             repair_only_partial=args.repair_only_partial,
         )
 
-    finalize_cases(cases)
+    finalize_cases(cases, selector=selector)
 
     metrics = aggregate_cases(cases)
     delta_metrics = compare_initial_final(cases)

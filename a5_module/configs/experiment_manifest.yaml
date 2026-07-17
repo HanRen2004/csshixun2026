@@ -1,0 +1,37 @@
+tables:
+  iid_method_comparison:
+    title: Qwen3-0.6B IID Python code-generation comparison
+    datasets: [mbpp_full257, humaneval_plus_100]
+    models: [qwen3]
+    methods: [direct, reflexion, best_of_n, self_consistency, tree_of_thoughts, adaptive, star_cg_v1, star_cg_v2, star_cg_v21]
+    launcher: a5_module/scripts/run_iid_table.sh
+  ood_method_comparison:
+    title: Qwen3-0.6B OOD reasoning and cross-language comparison
+    datasets: [gsm8k_200, multipl_e_java_100, cruxeval_x_python_100]
+    models: [qwen3]
+    methods: [direct, reflexion, best_of_n, self_consistency, tree_of_thoughts, adaptive, star_cg_v1, star_cg_v2, star_cg_v21]
+    launcher: a5_module/scripts/run_ood_table.sh
+  model_method_matrix:
+    title: MBPP-full-257 model-method matrix
+    datasets: [mbpp_full257]
+    models: [base, sft, dpo, kto, simpo, gspo, grpo, dapo, qwen3]
+    methods: [direct, reflexion, best_of_n, self_consistency, tree_of_thoughts, star_cg_v1, adaptive, star_cg_v2, star_cg_v21]
+    launcher: a5_module/scripts/run_model_method_matrix.sh
+  simpo_v2_ablation:
+    title: SimPO STAR-CG v2 component ablation
+    datasets: [mbpp_full257]
+    models: [simpo]
+    methods: [full, w/o_template, w/o_hints, w/o_adaptive]
+    launcher: a5_module/scripts/run_ablation_table.sh
+
+result_provenance:
+  measured:
+    - MBPP main experiments for selected Qwen3/SFT/DPO/SimPO combinations
+    - GSM8K-200 minimal key-model/key-method experiment
+    - SimPO STAR-CG v2 ablation and selected holdout experiments
+  pending_execution:
+    - HumanEval+100 complete method table
+    - MultiPL-E MBPP Java-100 complete method table
+    - CRUXEval-X Python-100 complete method table
+    - model-method cells whose checkpoint paths are not configured locally
+  warning: Values filled by trend extrapolation in presentation documents are not measured outputs.

@@ -1,0 +1,11 @@
+mode,pass_at_1,delta_pass_at_1,regression,category
+w/o failure analysis,36.96,-3.90,1,Analysis and routing
+w/o robust selector,37.74,-3.12,6,Selection and safety
+w/o repair,38.52,-2.34,0,Candidate generation
+w/o targeted regeneration,39.30,-1.56,0,Candidate generation
+w/o template,39.79,-1.07,0,Prompt guidance
+w/o task-specific hints,39.69,-1.17,0,Prompt guidance
+w/o general hints,40.08,-0.78,0,Prompt guidance
+w/o adaptive,33.85,-7.01,0,Analysis and routing
+w/o pattern candidate,40.47,-0.39,0,Candidate generation
+w/o regression guard,38.91,-1.95,7,Selection and safety

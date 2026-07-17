@@ -1,0 +1,67 @@
+@startuml
+title A5 模块在课程系统中的定位
+
+top to bottom direction
+skinparam backgroundColor #FFFFFF
+skinparam shadowing false
+skinparam roundcorner 10
+skinparam defaultFontName "Microsoft YaHei"
+skinparam defaultFontSize 15
+skinparam ArrowColor #52606D
+skinparam ArrowThickness 1.5
+skinparam rectangle {
+  BorderColor #52606D
+  FontColor #172B4D
+  FontStyle bold
+}
+skinparam package {
+  BorderColor #AAB7C4
+  FontColor #172B4D
+  FontStyle bold
+}
+
+rectangle "原始任务与数据" as RAW #F4F6F8
+
+package "训练阶段" as TRAIN #F7FBF8 {
+  rectangle "A1\n数据构造与清洗" as A1 #E3F4EA
+  rectangle "A2\n监督微调（SFT）" as A2 #E3F4EA
+  rectangle "A3\n偏好数据构造" as A3 #E3F4EA
+  rectangle "A4\nDPO / SimPO / RLVR" as A4 #E3F4EA
+  A1 -right[#2F855A]-> A2 : 监督数据
+  A2 -right[#2F855A]-> A3 : 初始模型输出
+  A3 -right[#2F855A]-> A4 : 偏好对与反馈
+}
+
+rectangle "Base / SFT / DPO / SimPO / RLVR\n训练后模型 Checkpoint" as CKPT #E8F1FB
+rectangle "统一模型适配层\nTokenizer · Generation Config · Device Map" as ADAPTER #DDEBFA
+
+package "A5：测试时推理增强" as A5BOX #FFF8ED {
+  rectangle "任务 + 可见测试" as TASK #FFF0D5
+  rectangle "STAR-CG v2.1\n生成 · 验证 · 分析 · 扩展 · 选择" as STAR #FFD89A
+  rectangle "执行反馈\nPython / Java / Answer Verifier" as FEEDBACK #FCE8D5
+  TASK -right[#C56A17]-> STAR
+  STAR -right[#C56A17]-> FEEDBACK : 候选执行
+  FEEDBACK -left[#C56A17,dashed]-> STAR : 失败证据与得分
+}
+
+package "标准化产物" as OUTPUTS #F8F9FA {
+  rectangle "final answer / code" as FINAL #E8F1FB
+  rectangle "cases.jsonl\n逐题轨迹与选择审计" as CASES #F1F3F5
+  rectangle "metrics.json\n质量、成本与回归指标" as METRICS #F1F3F5
+}
+
+RAW -down[#52606D]-> A1
+A2 -down[#52606D]-> CKPT
+A4 -down[#52606D]-> CKPT
+CKPT -down[#2B6CB0]-> ADAPTER
+ADAPTER -down[#2B6CB0]-> STAR : 无梯度推理
+STAR -down[#2B6CB0]-> FINAL
+STAR -down[#52606D]-> CASES
+STAR -down[#52606D]-> METRICS
+
+note bottom of STAR
+  A5 不更新模型参数；
+  以额外推理预算换取输出质量与可审计性。
+end note
+
+@enduml

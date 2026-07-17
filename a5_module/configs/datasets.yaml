@@ -1,0 +1,28 @@
+datasets:
+  mbpp_full257:
+    task_type: python_code_generation
+    path: test/sanitized/test-00000-of-00001.parquet
+    size: 257
+    role: IID main benchmark
+  humaneval_plus_100:
+    task_type: python_code_generation
+    path: datasets/processed/python_code/humaneval_plus_test_100.jsonl
+    size: 100
+    role: IID/near-domain Python supplement
+  gsm8k_200:
+    task_type: answer_reasoning
+    answer_type: number
+    path: datasets/processed/gsm8k/gsm8k_test.jsonl
+    size: 200
+    role: OOD math reasoning
+  multipl_e_java_100:
+    task_type: java_code_generation
+    path: datasets/processed/java_code/multipl_e_mbpp_java_test_100.jsonl
+    size: 100
+    role: OOD cross-language code generation
+  cruxeval_x_python_100:
+    task_type: answer_reasoning
+    answer_type: python_literal
+    path: datasets/processed/code_execution/cruxeval_x_python_test_100.jsonl
+    size: 100
+    role: OOD code execution reasoning

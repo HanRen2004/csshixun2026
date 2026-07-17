@@ -1,0 +1,14 @@
+{
+  "model_path": "Qwen3-0.6b",
+  "input_file": "tts/data/mbpp_sanitized_pretest_20_hf_aligned.json",
+  "total": 20,
+  "syntax_pass_rate": 1.0,
+  "pass_at_1": 0.55,
+  "avg_test_pass_rate": 0.639344262295082,
+  "passed_tasks": 11,
+  "total_tests": 61,
+  "passed_tests": 39,
+  "exact_match": 0.0,
+  "avg_code_token_f1": 0.4402735337330997,
+  "prompt": "CoT prompt with Reasoning, Key steps, and Final code sections."
+}

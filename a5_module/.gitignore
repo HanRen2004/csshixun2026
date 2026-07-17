@@ -1,0 +1,7 @@
+configs/models.env
+configs/runtime.env
+results/*
+!results/readme_demo/
+!results/readme_demo/*.json
+vendor/*.jar
+__pycache__/

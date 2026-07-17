@@ -1,0 +1,92 @@
+@startuml
+title STAR-CG v2.1：证据驱动的测试时推理闭环
+
+top to bottom direction
+skinparam backgroundColor #FFFFFF
+skinparam shadowing false
+skinparam roundcorner 10
+skinparam defaultFontName "Microsoft YaHei"
+skinparam defaultFontSize 14
+skinparam ArrowColor #52606D
+skinparam ArrowThickness 1.4
+skinparam rectangle {
+  BorderColor #52606D
+  FontColor #172B4D
+}
+skinparam package {
+  BorderColor #AAB7C4
+  FontColor #172B4D
+  FontStyle bold
+}
+
+package "① 输入与规格约束" as INPUT #F8F9FA {
+  rectangle "任务描述\n函数签名 / I/O 约束" as TASK #F1F3F5
+  rectangle "可见测试\n断言 / 编译入口 / 标准答案" as TESTS #F1F3F5
+  rectangle "Prompt Builder\n规格、输出协议、通用提示与任务提示" as PROMPT #DDEBFA
+  TASK -[#2B6CB0]-> PROMPT
+  TESTS -[#2B6CB0]-> PROMPT
+}
+
+package "② 初始生成与外部验证" as GENERATE #F7FBF8 {
+  rectangle "初始候选生成\nBase / SFT / DPO / SimPO / RLVR" as INITIAL #E3F4EA
+  rectangle "统一 Verifier\nPython 测试 · Java 编译执行 · 答案归一化" as VERIFY #CFE8D8
+  rectangle "结构化失败分析\n语法 · 签名 · 异常 · 断言 · 边界条件" as ANALYZE #E8F1FB
+  PROMPT -[#2F855A]-> INITIAL
+  INITIAL -[#2F855A]-> VERIFY
+  VERIFY -[#2B6CB0]-> ANALYZE : TestResult[]
+}
+
+rectangle "失败类型与\n修复收益判断" as ROUTER #FFF0D5
+ANALYZE -[#C56A17]-> ROUTER
+
+package "③ 自适应候选扩展" as EXPAND #FFF8ED {
+  rectangle "Minimal Repair\n保留正确结构，局部修补" as REPAIR #FFE5B5
+  rectangle "Targeted Regeneration\n基于失败证据重新生成" as REGEN #FFD89A
+  rectangle "Pattern Candidate\n高置信模式候选" as PATTERN #FCE8D5
+}
+
+ROUTER -[#C56A17]-> REPAIR : 局部错误
+ROUTER -[#C56A17]-> REGEN : 严重或结构性错误
+ROUTER -[#C56A17]-> PATTERN : 高置信可迁移模式
+
+rectangle "统一候选池\ninitial + repair + regeneration + pattern" as POOL #E8F1FB
+INITIAL -[#52606D]-> POOL
+REPAIR -[#52606D]-> POOL
+REGEN -[#52606D]-> POOL
+PATTERN -[#52606D]-> POOL
+
+REPAIR -[#2F855A,dashed]-> VERIFY : 重新执行
+REGEN -[#2F855A,dashed]-> VERIFY : 重新执行
+PATTERN -[#2F855A,dashed]-> VERIFY : 重新执行
+
+package "④ 稳健选择与回归保护" as SELECT #F6F1FA {
+  rectangle "Robust Selector\n测试通过优先 · 规格一致性 · 稳定排序" as SELECTOR #E8DDF2
+  rectangle "是否优于\n当前最优候选？" as GUARD #FFF0D5
+  rectangle "Regression Guard\n拒绝测试退化与不稳定替换" as REGRESSION #F3E8F7
+  POOL -[#6B46A0]-> SELECTOR
+  SELECTOR -[#6B46A0]-> GUARD
+  GUARD -[#6B46A0]-> REGRESSION : 否 / 风险较高
+}
+
+package "⑤ 输出与审计" as OUTPUT #F8F9FA {
+  rectangle "Final Answer / Code" as FINAL #DDEBFA
+  rectangle "cases.jsonl\n候选、失败类别、路由与选择轨迹" as CASES #F1F3F5
+  rectangle "metrics.json\nPass@1、测试通过率、Token、耗时与回归" as METRICS #F1F3F5
+}
+
+GUARD -[#2B6CB0]-> FINAL : 是
+REGRESSION -[#2B6CB0]-> FINAL : 保留原最优
+SELECTOR -[#52606D,dashed]-> CASES
+FINAL -[#52606D]-> CASES
+FINAL -[#52606D]-> METRICS
+
+note right of VERIFY
+  选择依据来自可执行证据，
+  不以文本相似度代替功能正确性。
+end note
+
+note right of REGRESSION
+  v2.1 的关键目标：
+  提升修复收益，同时限制 regression_count。
+end note
+@enduml

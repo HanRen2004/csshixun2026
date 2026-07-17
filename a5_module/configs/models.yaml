@@ -1,0 +1,55 @@
+models:
+  qwen3:
+    env: MODEL_QWEN3
+    path: Qwen3-0.6b
+    source: Qwen/Qwen3-0.6B
+    family: base reasoning model
+    required_by: [iid_method_comparison, ood_method_comparison]
+  base:
+    env: MODEL_BASE
+    path: Qwen2.5-Coder-0.5B-Instruct
+    source: Qwen/Qwen2.5-Coder-0.5B-Instruct
+    family: base code model
+    required_by: [model_method_matrix]
+  sft:
+    env: MODEL_SFT
+    path: qwen2.5_05b_code_full_sft
+    source: local_training_output
+    family: supervised fine-tuning
+    required_by: [model_method_matrix]
+  dpo:
+    env: MODEL_DPO
+    path: qwen2.5_05b_code_lora_dpo_merged
+    source: local_training_output
+    family: preference optimization
+    required_by: [model_method_matrix]
+  kto:
+    env: MODEL_KTO
+    path: qwen2.5_05b_code_full_kto
+    source: local_training_output
+    family: preference optimization
+    required_by: [model_method_matrix]
+  simpo:
+    env: MODEL_SIMPO
+    path: qwen2.5_05b_code_lora_simpo_merged
+    source: local_training_output
+    family: preference optimization
+    required_by: [model_method_matrix, simpo_v2_ablation]
+  gspo:
+    env: MODEL_GSPO
+    path: qwen2.5_05b_code_full_gspo
+    source: local_training_output
+    family: RLVR
+    required_by: [model_method_matrix]
+  grpo:
+    env: MODEL_GRPO
+    path: qwen2.5_05b_code_full_grpo
+    source: local_training_output
+    family: RLVR
+    required_by: [model_method_matrix]
+  dapo:
+    env: MODEL_DAPO
+    path: qwen2.5_05b_code_full_dapo
+    source: local_training_output
+    family: RLVR
+    required_by: [model_method_matrix]

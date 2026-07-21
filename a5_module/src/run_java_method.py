@@ -1,4 +1,4 @@
-"""Evaluate A5 methods on MultiPL-E MBPP Java with real compilation/tests."""
+"""使用真实 Java 编译与测试评估 MultiPL-E MBPP Java 上的 A5 方法。"""
 
 from __future__ import annotations
 
@@ -29,11 +29,12 @@ METHODS = (
 
 
 def extract_completion(response: str, prompt: str, stop_tokens: list[str]) -> str:
+    """从模型响应中提取数据集要求的 Java 方法体，而不是完整类。"""
     blocks = re.findall(r"```(?:java)?\s*(.*?)```", response, flags=re.DOTALL | re.IGNORECASE)
     code = blocks[-1].strip() if blocks else response.strip()
     if prompt in code:
         code = code.split(prompt, 1)[1]
-    # A full-class response is accepted by extracting the requested method body.
+    # 模型偶尔返回完整 Problem 类；尽量从原始签名后截取方法体以恢复可评测输出。
     if "class Problem" in code:
         signature = prompt.rstrip().splitlines()[-1].strip()
         if signature in code:
@@ -42,13 +43,14 @@ def extract_completion(response: str, prompt: str, stop_tokens: list[str]) -> st
         if token and token in code:
             code = code.split(token, 1)[0]
     code = code.replace("```", "").strip()
-    # The dataset supplies the closing method brace and the test harness.
+    # 数据集会补齐方法右花括号和测试 harness，移除模型重复生成的多余闭合符号。
     while code.endswith("}") and code.count("{") < code.count("}"):
         code = code[:-1].rstrip()
     return code
 
 
 def instrument_tests(test_suffix: str) -> tuple[str, int]:
+    """把 Java assert 改写为逐测试点标记，保留部分通过率和错误类型。"""
     total = 0
     lines: list[str] = []
     for line in test_suffix.splitlines():
@@ -68,6 +70,7 @@ def instrument_tests(test_suffix: str) -> tuple[str, int]:
 
 
 def evaluate_java(row: dict[str, Any], completion: str, args: argparse.Namespace) -> dict[str, Any]:
+    """在临时目录中编译并执行一个候选，返回结构化逐测试结果。"""
     tests = row.get("tests") or []
     suffix = "\n".join(str(item) for item in tests)
     instrumented, total = instrument_tests(suffix)
@@ -76,11 +79,13 @@ def evaluate_java(row: dict[str, Any], completion: str, args: argparse.Namespace
         "compile_ok": False, "passed": False, "passed_tests": 0,
         "total_tests": total, "test_vector": ["missing"] * total, "diagnostic": "",
     }
+    # 每个候选使用独立临时目录，避免 class 文件和候选代码相互污染。
     with tempfile.TemporaryDirectory(prefix="a5_java_") as temp:
         temp_path = Path(temp)
         source_path = temp_path / "Problem.java"
         source_path.write_text(source, encoding="utf-8")
         classpath = os.pathsep.join(part for part in [str(temp_path), args.java_classpath] if part)
+        # 编译和运行分别设置超时，防止异常候选阻塞整组实验。
         try:
             compiled = subprocess.run(
                 [args.javac_bin, "-encoding", "UTF-8", "-cp", classpath, str(source_path)],
@@ -113,6 +118,7 @@ def evaluate_java(row: dict[str, Any], completion: str, args: argparse.Namespace
 
 
 def initial_messages(row: dict[str, Any]) -> list[dict[str, str]]:
+    """构造只允许返回方法体语句的 Java 初始生成 Prompt。"""
     return [
         {"role": "system", "content": "You are a Java code-generation assistant. Return only compilable method-body code."},
         {"role": "user", "content": (
@@ -123,6 +129,7 @@ def initial_messages(row: dict[str, Any]) -> list[dict[str, str]]:
 
 
 def repair_messages(row: dict[str, Any], completion: str, score: dict[str, Any], method: str) -> list[dict[str, str]]:
+    """将编译/测试证据转换为不同方法强度的修复 Prompt。"""
     emphasis = {
         "reflexion": "Reflect on the compiler/test failure and repair the method body.",
         "star_cg_v1": "Use the failure as a counterexample, identify the violated condition, and repair the method body.",
@@ -140,25 +147,30 @@ def repair_messages(row: dict[str, Any], completion: str, score: dict[str, Any],
 
 
 def generate(model: Any, tokenizer: Any, messages: list[dict[str, str]], args: argparse.Namespace, sample: bool) -> dict[str, Any]:
+    """生成一个 Java 候选并记录新增 Token。"""
     item = generate_batch(model, tokenizer, [messages], args.max_new_tokens, sample, args.temperature if sample else 0.0, args.top_p)[0]
     return {"response": item.text, "new_tokens": item.new_tokens}
 
 
 def make_candidate(row: dict[str, Any], generation: dict[str, Any], candidate_type: str, args: argparse.Namespace) -> dict[str, Any]:
+    """完成“响应抽取—编译—测试”，形成可直接比较的候选记录。"""
     metadata = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
     completion = extract_completion(generation["response"], str(row["prompt"]), list(metadata.get("stop_tokens") or ["\n    }\n"]))
     return generation | {"candidate_type": candidate_type, "completion": completion} | evaluate_java(row, completion, args)
 
 
 def quality(candidate: dict[str, Any]) -> tuple[int, int, int, int]:
+    """按全通过、测试点、可编译和简洁性构造词典序质量键。"""
     return (
         int(candidate["passed"]), int(candidate["passed_tests"]), int(candidate["compile_ok"]), -len(candidate["completion"]),
     )
 
 
 def select_java_candidate(candidates: list[dict[str, Any]], method: str) -> dict[str, Any]:
+    """使用执行质量选择候选；Self-Consistency 先按测试向量多数表决。"""
     if method != "self_consistency":
         return max(candidates, key=quality)
+    # Java 代码文本可能差异很大，测试行为向量比文本相似度更适合一致性分组。
     groups: dict[tuple[str, ...], list[dict[str, Any]]] = {}
     for candidate in candidates:
         groups.setdefault(tuple(candidate.get("test_vector") or []), []).append(candidate)
@@ -167,8 +179,10 @@ def select_java_candidate(candidates: list[dict[str, Any]], method: str) -> dict
 
 
 def run_case(row: dict[str, Any], model: Any, tokenizer: Any, args: argparse.Namespace) -> dict[str, Any]:
+    """按指定方法扩展单题候选，并使用同一 Java evaluator 选择最终结果。"""
     first = make_candidate(row, generate(model, tokenizer, initial_messages(row), args, False), "initial", args)
     candidates = [first]
+    # 宽搜索、单轮反馈、自适应和 STAR-CG 分支只改变候选池，不改变评分器。
     if args.method in {"best_of_n", "self_consistency", "tts_budgeted"}:
         for _ in range(max(1, args.num_candidates) - 1):
             candidates.append(make_candidate(row, generate(model, tokenizer, initial_messages(row), args, True), "sample", args))
@@ -196,6 +210,7 @@ def run_case(row: dict[str, Any], model: Any, tokenizer: Any, args: argparse.Nam
 
 
 def parse_args() -> argparse.Namespace:
+    """解析 Java 生成、编译和执行参数。"""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dataset", default="multipl_e_java_100")
     parser.add_argument("--datasets_config", default="a5_module/configs/datasets.yaml")
@@ -217,6 +232,7 @@ def parse_args() -> argparse.Namespace:
 
 
 def main() -> None:
+    """运行 Java 实验并写出逐题记录、失败案例和汇总指标。"""
     args = parse_args()
     spec = dataset_spec(args.dataset, args.datasets_config)
     if spec["task_type"] != "java_code_generation":

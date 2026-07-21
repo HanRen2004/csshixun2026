@@ -1,4 +1,4 @@
-"""Generate presentation-ready figures from the four final experiment tables."""
+"""从四张最终实验表的结构化 CSV 生成可复现的汇报图。"""
 
 from __future__ import annotations
 
@@ -74,6 +74,7 @@ RADAR_METHOD_COLORS = {
 
 
 def configure_style() -> None:
+    """选择可用中文字体并统一论文/汇报图的基础样式。"""
     available = {item.name for item in font_manager.fontManager.ttflist}
     preferred = ["Microsoft YaHei", "SimHei", "Noto Sans CJK SC", "Arial"]
     font = next((name for name in preferred if name in available), "DejaVu Sans")
@@ -97,6 +98,7 @@ def configure_style() -> None:
 
 
 def save_figure(fig: plt.Figure, output_dir: Path, stem: str) -> None:
+    """同时保存 300 DPI PNG 与矢量 PDF，并释放 Matplotlib 对象。"""
     output_dir.mkdir(parents=True, exist_ok=True)
     fig.savefig(output_dir / f"{stem}.png", dpi=300, bbox_inches="tight")
     fig.savefig(output_dir / f"{stem}.pdf", bbox_inches="tight")
@@ -122,12 +124,14 @@ def pareto_frontier(frame: pd.DataFrame) -> pd.DataFrame:
 
 
 def plot_iid_pareto(data_dir: Path, output_dir: Path) -> None:
+    """绘制 IID Pass@1、Token 和耗时三变量 Pareto 散点图。"""
     frame = pd.read_csv(data_dir / "iid.csv")
     datasets = ["MBPP-full-257", "HumanEval+100"]
     fig, axes = plt.subplots(1, 2, figsize=(13.2, 5.5), sharey=False)
 
     for ax, dataset in zip(axes, datasets, strict=True):
         subset = frame[frame["dataset"] == dataset].copy()
+        # 气泡面积编码耗时；平方根缩放避免最慢方法完全遮挡其他点。
         min_elapsed = subset["elapsed_seconds"].min()
         bubble_sizes = 85 + 230 * np.sqrt(subset["elapsed_seconds"] / min_elapsed - 1)
 
@@ -155,6 +159,7 @@ def plot_iid_pareto(data_dir: Path, output_dir: Path) -> None:
                 ha="right" if offset[0] < 0 else "left",
             )
 
+        # 虚线只连接“更少 Token 且更高 Pass@1”意义下的非支配点。
         frontier = pareto_frontier(subset)
         ax.plot(
             frontier["tokens"],
@@ -189,9 +194,11 @@ def plot_iid_pareto(data_dir: Path, output_dir: Path) -> None:
 
 
 def plot_model_method_heatmap(data_dir: Path, output_dir: Path) -> None:
+    """绘制模型—方法 Pass@1 热力图，并标注相对 Direct 的绝对增益。"""
     frame = pd.read_csv(data_dir / "model_method.csv").set_index("method")
     frame = frame.loc[METHOD_ORDER]
     direct = frame.loc["Direct"]
+    # 每列独立减去该模型的 Direct，防止把模型训练收益误计为推理收益。
     gains = frame.subtract(direct, axis="columns")
     values = frame.to_numpy(dtype=float)
 
@@ -238,6 +245,7 @@ def plot_model_method_heatmap(data_dir: Path, output_dir: Path) -> None:
 
 
 def plot_ablation_contribution(data_dir: Path, output_dir: Path) -> None:
+    """组合展示组件移除后的 Pass@1 降幅与 Regression 风险。"""
     frame = pd.read_csv(data_dir / "ablation.csv")
     frame["pass_drop"] = -frame["delta_pass_at_1"]
     frame = frame.sort_values("pass_drop", ascending=True)
@@ -261,6 +269,7 @@ def plot_ablation_contribution(data_dir: Path, output_dir: Path) -> None:
             color="#303030",
         )
 
+    # 第二横轴只编码非零回退次数，与左轴的质量贡献保持不同量纲。
     risk_ax = ax.twiny()
     nonzero_risk = frame[frame["regression"] > 0]
     risk_ax.scatter(
@@ -307,6 +316,7 @@ def plot_ablation_contribution(data_dir: Path, output_dir: Path) -> None:
 
 
 def plot_effect_cost_radar(data_dir: Path, output_dir: Path) -> None:
+    """绘制代表性方法的质量、Token 效率和时间效率归一化雷达图。"""
     frame = pd.read_csv(data_dir / "iid.csv")
     methods = ["Direct", "Tree of Thoughts", "STAR-CG v1", "STAR-CG v2", "STAR-CG v2.1"]
     subset = frame[
@@ -319,10 +329,12 @@ def plot_effect_cost_radar(data_dir: Path, output_dir: Path) -> None:
         "Avg Test Pass": "avg_test_pass",
         "Syntax Pass": "syntax_pass",
     }
+    # 质量使用“当前值/最大值”，成本使用“最小值/当前值”，统一为越高越好。
     for label, column in quality_metrics.items():
         scores[label] = subset[column] / subset[column].max() * 100
     scores["Token efficiency"] = subset["tokens"].min() / subset["tokens"] * 100
     scores["Time efficiency"] = subset["elapsed_seconds"].min() / subset["elapsed_seconds"] * 100
+    # 保存归一化中间值，确保报告中的雷达面积能够被独立复核。
     scores.to_csv(data_dir / "radar_normalized_scores.csv", encoding="utf-8-sig", float_format="%.4f")
 
     labels = list(scores.columns)
@@ -400,6 +412,7 @@ def plot_effect_cost_radar(data_dir: Path, output_dir: Path) -> None:
 
 
 def parse_args() -> argparse.Namespace:
+    """解析结构化数据目录与图片输出目录。"""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data-dir", type=Path, default=DEFAULT_DATA_DIR)
     parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT_DIR)
@@ -407,6 +420,7 @@ def parse_args() -> argparse.Namespace:
 
 
 def main() -> None:
+    """使用统一样式依次生成四类图的 PNG/PDF 文件。"""
     args = parse_args()
     configure_style()
     plot_iid_pareto(args.data_dir, args.output_dir)

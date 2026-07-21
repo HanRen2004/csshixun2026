@@ -106,12 +106,14 @@ def load_model_v2(model_path: str, device_map: str):
 
 
 def str2bool(x: Any) -> bool:
+    """兼容命令行中的 true/false、yes/no 与 1/0。"""
     if isinstance(x, bool):
         return x
     return str(x).strip().lower() in {"1", "true", "yes", "y", "on"}
 
 
 def bool_arg(parser: argparse.ArgumentParser, name: str, default: bool, help_text: str) -> None:
+    """注册可显式传入 true/false 的布尔参数，便于消融脚本覆盖默认值。"""
     parser.add_argument(f"--{name}", type=str2bool, default=default, help=help_text)
 
 
@@ -139,6 +141,7 @@ def split_visible_tests(tests: list[str], mode: str) -> tuple[list[str], list[st
 
 
 def infer_signature_from_tests(tests: list[str]) -> str:
+    """只从可见测试调用统计公开函数名与参数数量，避免 reference 泄漏。"""
     counts: dict[tuple[str, int], int] = {}
     order: list[tuple[str, int]] = []
     for t in tests:
@@ -320,6 +323,7 @@ def analyze_failures(
 
 
 def unique(items: Iterable[str]) -> list[str]:
+    """在保持首次出现顺序的前提下去重提示或失败类别。"""
     out, seen = [], set()
     for x in items:
         if x and x not in seen:
@@ -478,6 +482,7 @@ def make_candidate(
 
 
 def runtime_error_penalty(c: dict[str, Any]) -> int:
+    """区分普通断言失败与更严重的非断言运行时错误。"""
     errors = {r.get("error_type") for r in c.get("test_results", []) if not r.get("passed")}
     return int(bool(errors - {"assertion_error"}))
 
@@ -861,6 +866,7 @@ def write_outputs(outdir: Path, metrics: dict[str, Any], cases: list[dict[str, A
 
 
 def clone_args(args: argparse.Namespace, **updates: Any) -> argparse.Namespace:
+    """复制运行参数并应用局部消融覆盖，避免不同 mode 相互污染。"""
     d = vars(args).copy()
     d.update(updates)
     return argparse.Namespace(**d)
@@ -883,6 +889,7 @@ def ablation_args(args: argparse.Namespace, mode: str) -> argparse.Namespace:
 
 
 def parse_args() -> argparse.Namespace:
+    """解析 v2 主流程、holdout 与组件消融配置。"""
     parser = argparse.ArgumentParser()
     parser.add_argument("--input_file", type=Path, default=Path("test/sanitized/test-00000-of-00001.parquet"))
     parser.add_argument("--model_path", default="Qwen3-0.6b")
@@ -908,6 +915,7 @@ def parse_args() -> argparse.Namespace:
 
 
 def main() -> None:
+    """加载数据和模型，按 full/holdout/ablation 模式运行并落盘结果。"""
     args = parse_args()
     rows = load_rows(args.input_file)
     rows = rows[: args.limit] if args.limit and args.limit > 0 else rows

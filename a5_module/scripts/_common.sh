@@ -5,6 +5,7 @@ MODULE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PROJECT_ROOT="$(cd "$MODULE_DIR/.." && pwd)"
 cd "$PROJECT_ROOT"
 
+# 优先加载本机/服务器配置；缺失时回退到可版本化的 example 默认值。
 MODEL_CONFIG="${MODEL_CONFIG:-$MODULE_DIR/configs/models.env}"
 RUNTIME_CONFIG="${RUNTIME_CONFIG:-$MODULE_DIR/configs/runtime.env}"
 [[ -f "$MODEL_CONFIG" ]] || MODEL_CONFIG="$MODULE_DIR/configs/models.env.example"
@@ -22,6 +23,7 @@ dry_args=()
 [[ "$DRY_RUN" == "true" ]] && dry_args+=(--dry_run)
 
 run_python_method() {
+  # Python 代码任务统一进入可执行测试适配器。
   local dataset="$1" method="$2" model="$3" output="$4"
   "$PYTHON_BIN" a5_module/src/run_python_method.py \
     --dataset "$dataset" --method "$method" --model_path "$model" --output_dir "$output" \
@@ -31,6 +33,7 @@ run_python_method() {
 }
 
 run_answer_method() {
+  # 数学与代码执行推理共享答案归一化和多数选择逻辑。
   local dataset="$1" method="$2" model="$3" output="$4"
   "$PYTHON_BIN" a5_module/src/run_answer_reasoning.py \
     --dataset "$dataset" --method "$method" --model_path "$model" --output_dir "$output" \
@@ -39,6 +42,7 @@ run_answer_method() {
 }
 
 run_java_method() {
+  # Java 任务由专用运行器完成方法体抽取、编译和逐断言评测。
   local dataset="$1" method="$2" model="$3" output="$4"
   "$PYTHON_BIN" a5_module/src/run_java_method.py \
     --dataset "$dataset" --method "$method" --model_path "$model" --output_dir "$output" \
@@ -47,6 +51,7 @@ run_java_method() {
 }
 
 run_formal_method() {
+  # 将报告中的统一方法名映射到独立 CLI；具体 evaluator 由 Python 入口再分发。
   local dataset="$1" method="$2" model="$3" output="$4"
   local module="$method"
   [[ "$method" == "cot" ]] && module="chain_of_thought"

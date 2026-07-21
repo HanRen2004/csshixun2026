@@ -1,4 +1,4 @@
-"""Collect standardized A5 metrics into a machine-readable experiment index."""
+"""收集不同运行器输出的 A5 指标，生成统一实验索引。"""
 
 from __future__ import annotations
 
@@ -19,6 +19,7 @@ FIELDS = (
 
 
 def first(metrics: dict[str, Any], *names: str) -> Any:
+    """从新旧版本候选字段名中返回第一个存在的值。"""
     for name in names:
         if name in metrics:
             return metrics[name]
@@ -26,12 +27,14 @@ def first(metrics: dict[str, Any], *names: str) -> Any:
 
 
 def normalized_record(path: Path, metrics: dict[str, Any]) -> dict[str, Any] | None:
+    """把代码生成与答案推理指标归一到同一列集合。"""
     if not isinstance(metrics, dict):
         return None
     dataset = metrics.get("dataset")
     method = metrics.get("method")
     if not dataset or not method:
         return None
+    # final_* 字段来自 STAR-CG，非 final 字段来自 baseline；统一后才能跨方法制表。
     return {
         "dataset": dataset,
         "model_path": metrics.get("model_path", ""),
@@ -53,12 +56,14 @@ def normalized_record(path: Path, metrics: dict[str, Any]) -> dict[str, Any] | N
 
 
 def format_value(value: Any) -> str:
+    """为 Markdown 表格提供稳定且紧凑的数值表示。"""
     if isinstance(value, float):
         return f"{value:.4f}"
     return str(value)
 
 
 def main() -> None:
+    """递归扫描 metrics.json，并同时输出 CSV 与便于阅读的 Markdown。"""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--results_root", default="a5_module/results")
     parser.add_argument("--output_dir", default="a5_module/results/summary")
@@ -66,6 +71,7 @@ def main() -> None:
     root = resolve_project_path(args.results_root)
     output = resolve_project_path(args.output_dir)
     records: list[dict[str, Any]] = []
+    # 损坏或非标准 JSON 不阻塞其他实验的汇总，但不会进入正式索引。
     for path in sorted(root.rglob("metrics.json")) if root.exists() else []:
         try:
             record = normalized_record(path, json.loads(path.read_text(encoding="utf-8")))

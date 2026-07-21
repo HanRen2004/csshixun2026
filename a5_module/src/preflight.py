@@ -1,4 +1,4 @@
-"""Validate datasets, model checkpoints, dependencies and experiment coverage."""
+"""在正式实验前检查数据、模型、依赖和实验矩阵覆盖情况。"""
 
 from __future__ import annotations
 
@@ -32,6 +32,7 @@ def has_value(value: Any) -> bool:
 
 
 def read_env_file(path: Path) -> dict[str, str]:
+    """解析项目生成的简单 KEY=VALUE 文件，不执行其中的 Shell 表达式。"""
     values: dict[str, str] = {}
     if not path.exists():
         return values
@@ -43,6 +44,7 @@ def read_env_file(path: Path) -> dict[str, str]:
         value = value.strip()
         if value.startswith(("'", '"')) and value.endswith(value[0]):
             value = value[1:-1]
+        # configure_models.py 会生成 ${VAR:-default}；这里只提取 default，不使用 eval/source。
         default_match = re.fullmatch(r"\$\{[A-Za-z_][A-Za-z0-9_]*:-(.*)\}", value)
         if default_match:
             value = default_match.group(1).replace("\\$", "$")
@@ -53,6 +55,7 @@ def read_env_file(path: Path) -> dict[str, str]:
 
 
 def check_dataset(alias: str, config_path: str) -> dict[str, Any]:
+    """检查数据文件存在性、样本数量以及任务类型所需的最小字段。"""
     spec = dataset_spec(alias, config_path)
     report: dict[str, Any] = {
         "alias": alias, "task_type": spec["task_type"], "path": str(spec["resolved_path"]),
@@ -65,6 +68,7 @@ def check_dataset(alias: str, config_path: str) -> dict[str, Any]:
         rows = load_rows(spec["resolved_path"])
         task_type = spec["task_type"]
         missing = 0
+        # 这里只做 schema 级预检，具体测试语义仍由各任务 evaluator 判断。
         for row in rows:
             if task_type == "python_code_generation":
                 valid = (has_value(row.get("prompt")) or has_value(row.get("instruction"))) and (
@@ -84,6 +88,7 @@ def check_dataset(alias: str, config_path: str) -> dict[str, Any]:
 
 
 def checkpoint_files(path: Path) -> dict[str, bool]:
+    """检查 HuggingFace checkpoint 的配置、分词器和权重文件是否齐全。"""
     return {
         "config": (path / "config.json").exists(),
         "tokenizer": any((path / name).exists() for name in ("tokenizer.json", "tokenizer_config.json", "vocab.json")),
@@ -92,6 +97,7 @@ def checkpoint_files(path: Path) -> dict[str, bool]:
 
 
 def resolve_model(alias: str, spec: dict[str, Any], env_file: dict[str, str]) -> dict[str, Any]:
+    """合并进程环境、models.env 和注册表默认路径，生成模型状态记录。"""
     env_name = spec["env"]
     configured = os.environ.get(env_name, "").strip() or env_file.get(env_name, "").strip() or str(spec.get("path") or "").strip()
     path = resolve_project_path(configured) if configured else None
@@ -105,6 +111,7 @@ def resolve_model(alias: str, spec: dict[str, Any], env_file: dict[str, str]) ->
 
 
 def load_check(models: list[dict[str, Any]], *, tokenizers: bool, weights: bool) -> None:
+    """可选地执行真实 tokenizer/权重加载；默认预检不会占用大量内存。"""
     if not tokenizers and not weights:
         return
     from transformers import AutoModelForCausalLM, AutoTokenizer
@@ -118,6 +125,7 @@ def load_check(models: list[dict[str, Any]], *, tokenizers: bool, weights: bool)
             item["tokenizer_load"] = f"failed: {type(exc).__name__}: {exc}"
             continue
         if weights:
+            # CPU 加载用于验证文件兼容性；逐个释放，避免多个 checkpoint 同时驻留。
             try:
                 model = AutoModelForCausalLM.from_pretrained(
                     item["path"], trust_remote_code=True, local_files_only=True,
@@ -131,6 +139,7 @@ def load_check(models: list[dict[str, Any]], *, tokenizers: bool, weights: bool)
 
 
 def dependency_report() -> dict[str, Any]:
+    """收集 Python、CUDA、Java 与关键第三方库的可用状态。"""
     result: dict[str, Any] = {"python": sys.version.split()[0]}
     for package in ("torch", "transformers", "pandas", "pyarrow", "yaml", "tqdm"):
         try:
@@ -154,6 +163,7 @@ def dependency_report() -> dict[str, Any]:
 
 
 def coverage_report(manifest: dict[str, Any], model_status: dict[str, bool]) -> dict[str, Any]:
+    """统计实验清单中总组合数以及当前模型资产可运行的组合数。"""
     output: dict[str, Any] = {}
     total = runnable = 0
     for table_id, table in manifest["tables"].items():
@@ -172,6 +182,7 @@ def coverage_report(manifest: dict[str, Any], model_status: dict[str, bool]) -> 
 
 
 def main() -> None:
+    """执行完整预检、落盘 JSON 报告，并以非零退出码报告阻塞项。"""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--datasets_config", default="a5_module/configs/datasets.yaml")
     parser.add_argument("--models_registry", default="a5_module/configs/models.yaml")
@@ -198,6 +209,7 @@ def main() -> None:
     write_json(resolve_project_path(args.output), report)
     print(json.dumps(report, ensure_ascii=False, indent=2))
 
+    # 将报告写出后再失败，便于 CI 或服务器日志保留完整诊断证据。
     failures = [item["alias"] for item in datasets if not item["valid"]]
     failures += [item["alias"] for item in models if item["valid"] and str(item["tokenizer_load"]).startswith("failed")]
     failures += [item["alias"] for item in models if item["valid"] and str(item["model_load"]).startswith("failed")]

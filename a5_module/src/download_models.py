@@ -1,4 +1,4 @@
-"""Download public model checkpoints declared in configs/models.yaml."""
+"""下载 ``configs/models.yaml`` 中声明的公开模型 checkpoint。"""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ from common import load_yaml, resolve_project_path
 
 
 def main() -> None:
+    """下载指定公开模型；团队训练产生的私有槽位只给出跳过提示。"""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--models", default="qwen3,base", help="Comma-separated registry aliases.")
     parser.add_argument("--registry", default="a5_module/configs/models.yaml")
@@ -23,6 +24,7 @@ def main() -> None:
         spec = registry[alias]
         source = str(spec.get("source") or "")
         target = str(spec.get("path") or "")
+        # 没有 HuggingFace repo id 的模型由 A2/A4 训练模块提供，不能在此伪造下载源。
         if "/" not in source or not target:
             print(f"[skip] {alias}: {source} must be supplied by the training module")
             continue

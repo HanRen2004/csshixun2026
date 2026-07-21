@@ -288,6 +288,7 @@ def run_once(rows: list[dict[str, Any]], model: Any, tok: Any, args: argparse.Na
 
 
 def main() -> None:
+    """安装 v2.1 低风险补丁后运行 v2 主流程并追加候选审计。"""
     patch_v2()
     args = v2.parse_args()
     rows = v2.load_rows(args.input_file)

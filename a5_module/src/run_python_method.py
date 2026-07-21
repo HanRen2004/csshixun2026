@@ -1,7 +1,7 @@
-"""Dispatch one Python code-generation method to the bundled A5 engines.
+"""将一种 Python 代码生成方法分发到 A5 内置推理引擎。
 
-This adapter normalizes MBPP/HumanEval+ rows to the executable-test schema,
-then invokes the self-contained implementation under ``a5_module/src/engines``.
+适配器先把 MBPP/HumanEval+ 样本归一为统一可执行测试结构，再调用
+``a5_module/src/engines`` 下的自包含实现，保证不同方法共用输入与评测口径。
 """
 
 from __future__ import annotations
@@ -33,6 +33,7 @@ ENGINE_ROOT = Path(__file__).resolve().parent / "engines"
 
 
 def as_list(value: Any) -> list[str]:
+    """把标量、列表或 NumPy/Pandas 数组安全转换为非空字符串列表。"""
     if value is None:
         return []
     if hasattr(value, "tolist"):
@@ -43,12 +44,14 @@ def as_list(value: Any) -> list[str]:
 
 
 def normalize_row(row: dict[str, Any], index: int) -> dict[str, Any]:
+    """兼容 MBPP/HumanEval+ 字段差异，生成旧引擎可直接读取的统一样本。"""
     metadata = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
     tests = as_list(row.get("test_list")) or as_list(row.get("tests"))
     challenge = as_list(row.get("challenge_test_list"))
     imports = as_list(row.get("test_imports"))
     setup = str(row.get("test_setup_code") or row.get("setup_code") or metadata.get("test_setup_code") or "")
     prompt = str(row.get("prompt") or row.get("instruction") or row.get("question") or row.get("task") or "")
+    # reference 仅随归一化记录保存供离线分析，推理引擎不会把它写入 Prompt。
     reference = str(
         row.get("output")
         or row.get("reference_solution")
@@ -70,6 +73,7 @@ def normalize_row(row: dict[str, Any], index: int) -> dict[str, Any]:
 
 
 def build_command(args: argparse.Namespace, normalized: Path) -> list[str]:
+    """把统一方法名映射到 advanced/adaptive/STAR-CG 对应引擎及参数。"""
     py = args.python_bin
     common = [
         "--input_file", str(normalized),
@@ -78,6 +82,7 @@ def build_command(args: argparse.Namespace, normalized: Path) -> list[str]:
         "--limit", "0",
         "--batch_size", str(args.batch_size),
     ]
+    # 课程 baseline 复用 advanced 引擎，仅通过 strategy 控制候选扩展方式。
     if args.method in {"direct", "cot", "reflexion", "best_of_n", "self_consistency", "tts_budgeted"}:
         strategy = {
             "direct": "single", "cot": "single", "reflexion": "repair", "best_of_n": "bon",
@@ -109,6 +114,7 @@ def build_command(args: argparse.Namespace, normalized: Path) -> list[str]:
             "--regen_max_new_tokens", str(args.max_new_tokens),
             "--timeout", str(args.timeout),
         ]
+    # v2/v2.1 共享参数协议，便于在同一脚本矩阵中公平替换版本。
     script = "a5_star_cg_v2_reasoning.py" if args.method == "star_cg_v2" else "a5_star_cg_v21_reasoning.py"
     return [
         py, str(ENGINE_ROOT / script), *common,
@@ -146,6 +152,7 @@ def standardize_metrics(args: argparse.Namespace) -> None:
 
 
 def parse_args() -> argparse.Namespace:
+    """解析 Python 代码生成统一入口参数。"""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dataset", required=True)
     parser.add_argument("--datasets_config", default="a5_module/configs/datasets.yaml")
@@ -165,6 +172,7 @@ def parse_args() -> argparse.Namespace:
 
 
 def main() -> None:
+    """归一化数据、调用指定引擎，并生成统一 ``metrics.json``。"""
     args = parse_args()
     spec = dataset_spec(args.dataset, args.datasets_config)
     if spec["task_type"] != "python_code_generation":
@@ -173,6 +181,7 @@ def main() -> None:
     args.output_dir = args.output_dir if args.output_dir.is_absolute() else PROJECT_ROOT / args.output_dir
     normalized = args.output_dir / "normalized_input.jsonl"
     normalized_rows = [normalize_row(row, index) for index, row in enumerate(rows)]
+    # 没有可执行测试就无法计算 Pass@1，正式运行前直接拒绝此类样本。
     if not all(row["test_list"] for row in normalized_rows):
         missing = sum(1 for row in normalized_rows if not row["test_list"])
         raise ValueError(f"{missing} rows have no executable tests; cannot run code metrics.")
@@ -183,6 +192,7 @@ def main() -> None:
     if args.dry_run:
         return
     subprocess.run(command, cwd=PROJECT_ROOT, check=True)
+    # 旧引擎使用不同指标文件名，执行成功后统一暴露给汇总脚本。
     standardize_metrics(args)
 
 

@@ -1,8 +1,7 @@
-"""Run answer-reasoning baselines and STAR-CG variants on GSM8K/CRUXEval-X.
+"""在 GSM8K/CRUXEval-X 上运行答案推理 baseline 与 STAR-CG 变体。
 
-The runner deliberately shares one evaluator and one answer normalizer across
-methods.  The methods differ only in candidate generation, feedback and
-selection, which keeps cross-method comparisons auditable.
+所有方法共用一个答案归一化器和评测器，差异只发生在候选生成、反馈和选择，
+从而使跨方法比较可审计。
 """
 
 from __future__ import annotations
@@ -32,6 +31,7 @@ METHODS = (
 
 
 def extract_marked_answer(text: str) -> str:
+    """优先抽取约定的 Final answer/Answer/#### 标记，缺失时取最后一行。"""
     patterns = (
         r"(?is)final\s+answer\s*:\s*(.+)",
         r"(?is)answer\s*:\s*(.+)",
@@ -45,6 +45,7 @@ def extract_marked_answer(text: str) -> str:
 
 
 def normalize_number(value: str) -> str:
+    """去除货币符号和千位分隔符，并将数值规范为稳定字符串。"""
     value = extract_marked_answer(value).replace(",", "").replace("$", "").strip()
     matches = re.findall(r"[-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?", value)
     if not matches:
@@ -54,6 +55,7 @@ def normalize_number(value: str) -> str:
 
 
 def normalize_literal(value: str) -> str:
+    """安全解析 Python literal；无法解析时退化为空白规范化文本。"""
     value = extract_marked_answer(value).strip().rstrip(".")
     try:
         return repr(ast.literal_eval(value))
@@ -62,10 +64,12 @@ def normalize_literal(value: str) -> str:
 
 
 def normalize(value: str, answer_type: str) -> str:
+    """根据数据集配置选择数值或 literal 归一化规则。"""
     return normalize_number(value) if answer_type == "number" else normalize_literal(value)
 
 
 def base_messages(question: str, *, reason: bool) -> list[dict[str, str]]:
+    """构造初始回答 Prompt，并统一最终答案输出协议。"""
     instruction = (
         "Solve the problem carefully. Show concise reasoning, then end with exactly "
         "`Final answer: <answer>`."
@@ -79,6 +83,7 @@ def base_messages(question: str, *, reason: bool) -> list[dict[str, str]]:
 
 
 def feedback_messages(question: str, response: str, mode: str) -> list[dict[str, str]]:
+    """按 Reflexion/STAR-CG 版本构造证据强度不同的复核 Prompt。"""
     if mode == "reflexion":
         request = "Reflect on the proposed solution, locate any arithmetic or execution error, and produce a corrected answer."
     elif mode == "v1":
@@ -100,6 +105,7 @@ def feedback_messages(question: str, response: str, mode: str) -> list[dict[str,
 
 
 def generate(model: Any, tokenizer: Any, messages: list[dict[str, str]], args: argparse.Namespace, *, sample: bool) -> dict[str, Any]:
+    """调用共享批生成器生成单个候选，并保留新增 Token 成本。"""
     result = generate_batch(
         model, tokenizer, [messages], args.max_new_tokens, sample,
         args.temperature if sample else 0.0, args.top_p,
@@ -108,9 +114,11 @@ def generate(model: Any, tokenizer: Any, messages: list[dict[str, str]], args: a
 
 
 def select(candidates: list[dict[str, Any]], answer_type: str, *, conservative: bool) -> dict[str, Any]:
+    """按归一化答案多数投票；保守模式下同票优先保留 initial。"""
     normalized = [normalize(item["response"], answer_type) for item in candidates]
     counts = Counter(normalized)
     winner, _ = counts.most_common(1)[0]
+    # v2.1 在多数答案未否定 initial 时不做无收益替换，以控制可见集回退。
     if conservative and normalized[0] == winner:
         index = 0
     else:
@@ -123,12 +131,14 @@ def select(candidates: list[dict[str, Any]], answer_type: str, *, conservative: 
 
 
 def run_case(row: dict[str, Any], model: Any, tokenizer: Any, args: argparse.Namespace, answer_type: str) -> dict[str, Any]:
+    """执行单题的生成、可选扩展、候选选择和最终答案评分。"""
     question = str(row.get("question") or row.get("prompt") or row.get("instruction") or "")
     reference = str(row.get("final_answer") or row.get("answer") or "")
     initial = generate(model, tokenizer, base_messages(question, reason=args.method != "direct"), args, sample=False)
     initial["candidate_type"] = "initial"
     candidates = [initial]
 
+    # 宽搜索方法通过随机采样扩大覆盖，TTS-Budgeted 再对暂定赢家做一次修复。
     if args.method in {"best_of_n", "self_consistency", "tts_budgeted"}:
         for _ in range(max(1, args.num_candidates) - 1):
             item = generate(model, tokenizer, base_messages(question, reason=True), args, sample=True)
@@ -139,6 +149,7 @@ def run_case(row: dict[str, Any], model: Any, tokenizer: Any, args: argparse.Nam
             item = generate(model, tokenizer, feedback_messages(question, provisional["response"], "reflexion"), args, sample=False)
             item["candidate_type"] = "budgeted_repair"
             candidates.append(item)
+    # 反馈型方法围绕 initial 复核；v2/v2.1 额外加入独立重生成以避免局部最优。
     elif args.method in {"reflexion", "star_cg_v1", "star_cg_v2", "star_cg_v21"}:
         mode = {"reflexion": "reflexion", "star_cg_v1": "v1", "star_cg_v2": "v2", "star_cg_v21": "v21"}[args.method]
         item = generate(model, tokenizer, feedback_messages(question, initial["response"], mode), args, sample=False)
@@ -148,6 +159,7 @@ def run_case(row: dict[str, Any], model: Any, tokenizer: Any, args: argparse.Nam
             regen = generate(model, tokenizer, base_messages(question, reason=True), args, sample=True)
             regen["candidate_type"] = "independent_regen"
             candidates.append(regen)
+    # Adaptive 仅在初始答案与验证答案冲突时增加第三个候选，节省无效预算。
     elif args.method == "adaptive":
         check = generate(model, tokenizer, feedback_messages(question, initial["response"], "v21"), args, sample=False)
         check["candidate_type"] = "adaptive_verify"
@@ -174,6 +186,7 @@ def run_case(row: dict[str, Any], model: Any, tokenizer: Any, args: argparse.Nam
 
 
 def parse_args() -> argparse.Namespace:
+    """解析答案推理实验参数。"""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dataset", required=True)
     parser.add_argument("--datasets_config", default="a5_module/configs/datasets.yaml")
@@ -190,6 +203,7 @@ def parse_args() -> argparse.Namespace:
 
 
 def main() -> None:
+    """运行完整数据集并写出逐题预测、失败样本、指标和运行配置。"""
     args = parse_args()
     spec = dataset_spec(args.dataset, args.datasets_config)
     if spec["task_type"] != "answer_reasoning":

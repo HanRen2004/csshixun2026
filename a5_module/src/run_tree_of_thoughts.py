@@ -1,8 +1,7 @@
-"""Tree of Thoughts runner for Python, Java and answer-reasoning datasets.
+"""面向 Python、Java 与答案推理数据集的 Tree of Thoughts 运行器。
 
-The search is explicit and auditable: expand intermediate plans, ask the model
-to score each plan, retain a bounded beam, generate one final candidate per
-surviving plan, then select with task-appropriate external evidence.
+搜索过程显式且可审计：扩展中间计划、让模型评估计划、保留有界 beam，
+再为每个幸存计划生成最终候选，并使用任务对应的外部证据完成选择。
 """
 
 from __future__ import annotations
@@ -36,6 +35,7 @@ def batched_generate(
     sample: bool,
     max_new_tokens: int,
 ) -> list[dict[str, Any]]:
+    """按 ``batch_size`` 分块生成，统一返回文本与新增 Token。"""
     outputs: list[dict[str, Any]] = []
     for start in range(0, len(messages), args.batch_size):
         batch = advanced.generate_batch(
@@ -47,12 +47,14 @@ def batched_generate(
 
 
 def task_text(row: dict[str, Any], task_type: str) -> str:
+    """为不同任务类型构造用于规划阶段的完整任务文本。"""
     if task_type == "python_code_generation":
         return advanced.build_task(row, include_tests=True, include_signature=True)
     return str(row.get("question") or row.get("prompt") or row.get("instruction") or "")
 
 
 def expand_messages(task: str, current: str, depth: int, branch: int) -> list[dict[str, str]]:
+    """要求模型从当前思路扩展一个不同分支，但暂不输出最终答案。"""
     prior = current or "No plan has been written yet."
     return [
         {"role": "system", "content": "You are exploring one branch in a Tree of Thoughts. Return a plan, not the final answer."},
@@ -65,6 +67,7 @@ def expand_messages(task: str, current: str, depth: int, branch: int) -> list[di
 
 
 def score_messages(task: str, thought: str) -> list[dict[str, str]]:
+    """构造计划价值评估 Prompt，强制以可解析分数结尾。"""
     return [
         {"role": "system", "content": "You are a strict Tree of Thoughts value function."},
         {"role": "user", "content": (
@@ -76,6 +79,7 @@ def score_messages(task: str, thought: str) -> list[dict[str, str]]:
 
 
 def parse_score(text: str) -> float:
+    """抽取并裁剪模型给出的 0--10 计划分数。"""
     matches = re.findall(r"(?i)score\s*:\s*(10(?:\.0+)?|[0-9](?:\.\d+)?)", text)
     if not matches:
         return 0.0
@@ -83,6 +87,7 @@ def parse_score(text: str) -> float:
 
 
 def final_messages(task: str, plan: str, task_type: str) -> list[dict[str, str]]:
+    """把选中的计划转换为符合 Python/Java/答案输出协议的 Prompt。"""
     if task_type == "python_code_generation":
         contract = (
             "Follow the selected plan and return a complete executable Python solution. End with `Final code:` followed "
@@ -102,9 +107,11 @@ def final_messages(task: str, plan: str, task_type: str) -> list[dict[str, str]]
 
 
 def search_plans(task: str, model: Any, tokenizer: Any, args: argparse.Namespace) -> tuple[list[dict[str, Any]], int]:
+    """执行逐层扩展、模型打分和 beam 剪枝，并累计搜索 Token。"""
     beams = [{"thought": "", "score": 0.0, "path": []}]
     generated_tokens = 0
     for depth in range(args.tree_depth):
+        # 第一层使用 tree_width 探索，后续每个幸存节点按 branching_factor 扩展。
         branch_count = args.tree_width if depth == 0 else args.branching_factor
         requests: list[list[dict[str, str]]] = []
         parents: list[tuple[dict[str, Any], int]] = []
@@ -125,11 +132,13 @@ def search_plans(task: str, model: Any, tokenizer: Any, args: argparse.Namespace
                 "value_response": score_output["text"],
                 "path": parent["path"] + [{"depth": depth + 1, "branch": branch + 1, "score": value}],
             })
+        # 同分时偏向更简洁的计划，始终把活跃节点限制在 tree_width 内。
         beams = sorted(candidates, key=lambda item: (item["score"], -len(item["thought"])), reverse=True)[: args.tree_width]
     return beams, generated_tokens
 
 
 def evaluate_candidate(row: dict[str, Any], response: str, plan: dict[str, Any], task_type: str, args: argparse.Namespace) -> dict[str, Any]:
+    """使用任务对应的外部 evaluator 评估某个计划产生的最终候选。"""
     base = {"response": response, "plan": plan["thought"], "plan_score": plan["score"], "search_path": plan["path"]}
     if task_type == "python_code_generation":
         code = advanced.extract_final_code(advanced.strip_think_blocks(response))
@@ -144,6 +153,7 @@ def evaluate_candidate(row: dict[str, Any], response: str, plan: dict[str, Any],
 
 
 def python_quality(candidate: dict[str, Any]) -> tuple[int, int, int, float, int]:
+    """构造 Python 候选的执行优先词典序质量键。"""
     return (
         int(candidate.get("passed", False)), int(candidate.get("passed_tests", 0)),
         int(candidate.get("syntax_ok", False)), float(candidate.get("plan_score", 0.0)),
@@ -152,6 +162,7 @@ def python_quality(candidate: dict[str, Any]) -> tuple[int, int, int, float, int
 
 
 def select_candidate(candidates: list[dict[str, Any]], task_type: str) -> dict[str, Any]:
+    """代码任务按执行证据选择，答案任务按多数答案与计划分数组合选择。"""
     if task_type == "python_code_generation":
         return max(candidates, key=python_quality)
     if task_type == "java_code_generation":
@@ -161,6 +172,7 @@ def select_candidate(candidates: list[dict[str, Any]], task_type: str) -> dict[s
 
 
 def run_case(row: dict[str, Any], task_type: str, model: Any, tokenizer: Any, args: argparse.Namespace) -> dict[str, Any]:
+    """完成单题计划搜索、最终生成、外部验证与选择。"""
     task = task_text(row, task_type)
     plans, search_tokens = search_plans(task, model, tokenizer, args)
     requests = [final_messages(task, plan["thought"], task_type) for plan in plans]
@@ -184,6 +196,7 @@ def run_case(row: dict[str, Any], task_type: str, model: Any, tokenizer: Any, ar
 
 
 def aggregate(cases: list[dict[str, Any]], task_type: str, args: argparse.Namespace, elapsed: float) -> dict[str, Any]:
+    """按任务类型汇总 Accuracy 或代码 Pass@1/部分测试通过率。"""
     base = {
         "dataset": args.dataset, "model_path": args.model_path, "method": "tree_of_thoughts",
         "total": len(cases), "tree_width": args.tree_width, "tree_depth": args.tree_depth,
@@ -208,6 +221,7 @@ def aggregate(cases: list[dict[str, Any]], task_type: str, args: argparse.Namesp
 
 
 def parse_args() -> argparse.Namespace:
+    """解析 ToT 搜索预算、生成参数和任务评测参数。"""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dataset", required=True)
     parser.add_argument("--datasets_config", default="a5_module/configs/datasets.yaml")
@@ -233,6 +247,7 @@ def parse_args() -> argparse.Namespace:
 
 
 def main() -> None:
+    """加载数据与模型，运行显式树搜索并保存标准结果文件。"""
     args = parse_args()
     spec = dataset_spec(args.dataset, args.datasets_config)
     rows = limit_rows(load_rows(spec["resolved_path"]), args.limit or int(spec.get("size", 0)))

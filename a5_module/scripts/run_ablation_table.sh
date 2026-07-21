@@ -5,6 +5,7 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/_common.sh"
 
 output="$OUTPUT_ROOT/ablation/simpo_star_cg_v2"
 mkdir -p "$output"
+# 消融由 v2 引擎在同一次模型加载中依次切换 mode，减少重复加载开销。
 command=(
   "$PYTHON_BIN" a5_module/src/engines/a5_star_cg_v2_reasoning.py
   --input_file test/sanitized/test-00000-of-00001.parquet
